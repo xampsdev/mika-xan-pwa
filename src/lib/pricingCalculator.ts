@@ -216,6 +216,50 @@ export function formatBRL(amount: number): string {
  *    - > 0.5 hours to <= 6.0 hours: +0.5 diária (Meia Diária: R$ 39,50, R$ 44,50 or R$ 60,00 based on checkout day tier)
  *    - > 6.0 hours: +1.0 full diária (R$ 79,00, R$ 89,00 or R$ 120,00 based on checkout day tier)
  */
+/**
+ * Validates that check-out occurs strictly after check-in.
+ * Also catches checkOutDate < checkInDate immediately before times are filled.
+ */
+export function validateStayChronology(
+  checkInDate: string,
+  checkInTime: string,
+  checkOutDate: string,
+  checkOutTime: string
+): { isComplete: boolean; isValid: boolean; error: string | null } {
+  if (checkInDate && checkOutDate && checkOutDate < checkInDate) {
+    return {
+      isComplete: Boolean(checkInTime && checkOutTime),
+      isValid: false,
+      error: 'A data de saída deve ser posterior à data de entrada.',
+    };
+  }
+
+  if (!checkInDate || !checkInTime || !checkOutDate || !checkOutTime) {
+    return { isComplete: false, isValid: true, error: null };
+  }
+
+  const start = new Date(`${checkInDate}T${checkInTime}:00`);
+  const end = new Date(`${checkOutDate}T${checkOutTime}:00`);
+
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return {
+      isComplete: true,
+      isValid: false,
+      error: 'Informe datas e horários válidos de entrada e saída.',
+    };
+  }
+
+  if (end.getTime() <= start.getTime()) {
+    return {
+      isComplete: true,
+      isValid: false,
+      error: 'A data de saída deve ser posterior à data de entrada.',
+    };
+  }
+
+  return { isComplete: true, isValid: true, error: null };
+}
+
 export function calculateStayPricing(
   checkInDate: string,
   checkInTime: string,
@@ -223,7 +267,16 @@ export function calculateStayPricing(
   checkOutTime: string,
   dogCount: number = 1
 ): StayPricingCalculation | null {
-  if (!checkInDate || !checkInTime || !checkOutDate || !checkOutTime) {
+  // Fail-safe chronological guard: prevent negative or zero-duration billing
+  const chronology = validateStayChronology(checkInDate, checkInTime, checkOutDate, checkOutTime);
+  if (!chronology.isComplete || !chronology.isValid) {
+    return null;
+  }
+
+  const start = new Date(`${checkInDate}T${checkInTime}:00`);
+  const end = new Date(`${checkOutDate}T${checkOutTime}:00`);
+
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end.getTime() <= start.getTime()) {
     return null;
   }
 
@@ -232,13 +285,6 @@ export function calculateStayPricing(
     1,
     Math.floor(Number.isFinite(numericDogCount) ? numericDogCount : 1)
   );
-
-  const start = new Date(`${checkInDate}T${checkInTime}:00`);
-  const end = new Date(`${checkOutDate}T${checkOutTime}:00`);
-
-  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end.getTime() <= start.getTime()) {
-    return null;
-  }
 
   const diffMs = end.getTime() - start.getTime();
   const rawTotalHours = diffMs / (1000 * 60 * 60);

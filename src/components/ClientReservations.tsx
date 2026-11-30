@@ -28,7 +28,7 @@ import {
   Calculator,
   ArrowRight,
 } from 'lucide-react';
-import { calculateStayPricing, formatBRL } from '@/lib/pricingCalculator';
+import { calculateStayPricing, formatBRL, validateStayChronology } from '@/lib/pricingCalculator';
 import type { Tutor, Pet, Stay, StayStatus } from '@/types/schema';
 
 type ReservationSegment = 'pending' | 'active' | 'completed';
@@ -259,6 +259,15 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
 
   // Dynamic Price Recalculation whenever client updates dates/times inside Edit Modal
   const editingDogCount = editingStay ? getStayDogCount(editingStay) : 1;
+
+  const editChronology = useMemo(() => {
+    return validateStayChronology(
+      editCheckInDate,
+      editCheckInTime,
+      editCheckOutDate,
+      editCheckOutTime
+    );
+  }, [editCheckInDate, editCheckInTime, editCheckOutDate, editCheckOutTime]);
 
   const recalculatedPricing = useMemo(() => {
     if (!editingStay) return null;
@@ -735,12 +744,18 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
                     id="edit-checkout-date"
                     type="date"
                     required
+                    min={editCheckInDate || undefined}
                     value={editCheckOutDate}
                     onChange={(e) => {
                       setEditCheckOutDate(e.target.value);
                       setEditValidationError(null);
                     }}
-                    className="w-full min-h-[48px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] focus:outline-none"
+                    aria-invalid={Boolean(editChronology.error)}
+                    className={`w-full min-h-[48px] bg-white border focus:ring-2 rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] focus:outline-none ${
+                      editChronology.error
+                        ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                        : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                    }`}
                   />
                 </div>
                 <div>
@@ -759,10 +774,25 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
                       setEditCheckOutTime(e.target.value);
                       setEditValidationError(null);
                     }}
-                    className="w-full min-h-[48px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] focus:outline-none"
+                    aria-invalid={Boolean(editChronology.error)}
+                    className={`w-full min-h-[48px] bg-white border focus:ring-2 rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] focus:outline-none ${
+                      editChronology.error
+                        ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                        : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                    }`}
                   />
                 </div>
               </div>
+
+              {editChronology.error && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-2xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs text-[#7F1D1D] font-bold flex items-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{editChronology.error}</span>
+                </div>
+              )}
 
               {/* Live Recalculated Price Preview */}
               {recalculatedPricing ? (
@@ -849,7 +879,12 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={savingEdit || !recalculatedPricing || !checkInIsInFuture}
+                  disabled={
+                    savingEdit ||
+                    !editChronology.isValid ||
+                    !recalculatedPricing ||
+                    !checkInIsInFuture
+                  }
                   className="min-h-[48px] px-5 rounded-xl bg-[#2D3E5E] hover:bg-[#1E293B] disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
                 >
                   {savingEdit ? (

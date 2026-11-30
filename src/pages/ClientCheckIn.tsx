@@ -41,7 +41,7 @@ import {
 import { formatBrazilianPhone, isValidBrazilianPhone } from '@/utils/phone';
 import { compressImageToDataUrl } from '@/utils/imageCompression';
 import { sendNtfyAlert } from '@/lib/ntfy';
-import { calculateStayPricing, formatBRL } from '@/lib/pricingCalculator';
+import { calculateStayPricing, formatBRL, validateStayChronology } from '@/lib/pricingCalculator';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
 import { ClientReservations } from '@/components/ClientReservations';
 import type { Tutor, Pet, Stay, StayStatus } from '@/types/schema';
@@ -204,6 +204,21 @@ export const ClientCheckIn: React.FC = () => {
   });
 
   const bookingDogCount = Math.max(1, petsList.length);
+
+  // Strict chronological validation (checkOut must occur strictly after checkIn)
+  const stayChronology = useMemo(() => {
+    return validateStayChronology(
+      formData.checkInDate,
+      formData.checkInTime,
+      formData.checkOutDate,
+      formData.checkOutTime
+    );
+  }, [
+    formData.checkInDate,
+    formData.checkInTime,
+    formData.checkOutDate,
+    formData.checkOutTime,
+  ]);
 
   // Live 24-Hour Cycle + Half-Day Dynamic Pricing Quote (multiplied by petsList.length)
   const livePricingQuote = useMemo(() => {
@@ -441,6 +456,11 @@ export const ClientCheckIn: React.FC = () => {
       !formData.checkOutTime
     ) {
       alert('Por favor informe as datas e horários completos de Check-in e Check-out.');
+      return;
+    }
+
+    if (!stayChronology.isValid || !livePricingQuote) {
+      alert(stayChronology.error || 'A data de saída deve ser posterior à data de entrada.');
       return;
     }
 
@@ -1745,9 +1765,15 @@ export const ClientCheckIn: React.FC = () => {
                       <input
                         type="date"
                         required
+                        min={formData.checkInDate || undefined}
                         value={formData.checkOutDate}
                         onChange={(e) => updateField('checkOutDate', e.target.value)}
-                        className="w-full min-h-[52px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition"
+                        aria-invalid={Boolean(stayChronology.error)}
+                        className={`w-full min-h-[52px] bg-white border focus:ring-2 rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition ${
+                          stayChronology.error
+                            ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                            : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                        }`}
                       />
                     </div>
 
@@ -1760,10 +1786,25 @@ export const ClientCheckIn: React.FC = () => {
                         required
                         value={formData.checkOutTime}
                         onChange={(e) => updateField('checkOutTime', e.target.value)}
-                        className="w-full min-h-[52px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition"
+                        aria-invalid={Boolean(stayChronology.error)}
+                        className={`w-full min-h-[52px] bg-white border focus:ring-2 rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition ${
+                          stayChronology.error
+                            ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                            : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                        }`}
                       />
                     </div>
                   </div>
+
+                  {stayChronology.error && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs font-bold text-[#7F1D1D] flex items-center gap-2"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{stayChronology.error}</span>
+                    </div>
+                  )}
 
                   {/* Live 24h Cycle Pricing Quote Card */}
                   <div className="rounded-2xl border border-[#dec2cb] bg-white overflow-hidden shadow-xs transition">
@@ -1981,6 +2022,8 @@ export const ClientCheckIn: React.FC = () => {
                       !formData.checkInTime ||
                       !formData.checkOutDate ||
                       !formData.checkOutTime ||
+                      !stayChronology.isValid ||
+                      !livePricingQuote ||
                       !dateConfirmationChecked
                     }
                     className="min-h-[48px] px-6 rounded-xl bg-[#2D3E5E] hover:bg-[#1E293B] active:scale-[0.99] disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-md flex items-center gap-2 transition cursor-pointer"

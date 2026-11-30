@@ -41,10 +41,11 @@ import {
   Eye,
   Paperclip,
   ZoomIn,
+  AlertTriangle,
 } from 'lucide-react';
 import { compressImageToDataUrl, processVaccinationCardFile } from '@/utils/imageCompression';
 import { cascadeDeletePet } from '@/utils/petDeletion';
-import { calculateStayPricing, formatBRL } from '@/lib/pricingCalculator';
+import { calculateStayPricing, formatBRL, validateStayChronology } from '@/lib/pricingCalculator';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
 import type { Pet, Tutor, Stay, StayStatus } from '@/types/schema';
 
@@ -126,6 +127,12 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
   const [savingPriceStayId, setSavingPriceStayId] = useState<string | null>(null);
 
   // Live Pricing for New Stay form inside modal
+  const newStayChronology = useMemo(() => {
+    const [inDate = '', inTime = ''] = (newStayCheckIn || '').split('T');
+    const [outDate = '', outTime = ''] = (newStayCheckOut || '').split('T');
+    return validateStayChronology(inDate, inTime, outDate, outTime);
+  }, [newStayCheckIn, newStayCheckOut]);
+
   const newStayPricing = useMemo(() => {
     if (!newStayCheckIn || !newStayCheckOut) return null;
     const [inDate, inTime] = newStayCheckIn.split('T');
@@ -466,11 +473,17 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
     e.preventDefault();
     if (!pet) return;
 
+    const [inDate = '', inTime = ''] = newStayCheckIn.split('T');
+    const [outDate = '', outTime = ''] = newStayCheckOut.split('T');
+    const chronology = validateStayChronology(inDate, inTime, outDate, outTime);
+    const pricing = calculateStayPricing(inDate, inTime, outDate, outTime, newStayDogCount);
+
+    if (!chronology.isValid || !pricing) {
+      return;
+    }
+
     setSubmittingStay(true);
     try {
-      const [inDate, inTime] = newStayCheckIn.split('T');
-      const [outDate, outTime] = newStayCheckOut.split('T');
-      const pricing = calculateStayPricing(inDate, inTime, outDate, outTime, newStayDogCount);
 
       const newStayData: Omit<Stay, 'id'> = deepCleanUndefined({
         petId: pet.id,
@@ -1289,12 +1302,28 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
                       <input
                         type="datetime-local"
                         required
+                        min={newStayCheckIn || undefined}
                         value={newStayCheckOut}
                         onChange={(e) => setNewStayCheckOut(e.target.value)}
-                        className="w-full min-h-[48px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] font-mono"
+                        aria-invalid={Boolean(newStayChronology.error)}
+                        className={`w-full min-h-[48px] bg-white border focus:ring-2 rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] font-mono ${
+                          newStayChronology.error
+                            ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                            : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                        }`}
                       />
                     </div>
                   </div>
+
+                  {newStayChronology.error && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs font-bold text-[#7F1D1D] flex items-center gap-2"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{newStayChronology.error}</span>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="sm:col-span-2">
@@ -1368,8 +1397,8 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
                     </button>
                     <button
                       type="submit"
-                      disabled={submittingStay}
-                      className="min-h-[44px] px-5 rounded-xl bg-[#2D3E5E] hover:bg-[#1E293B] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+                      disabled={submittingStay || !newStayChronology.isValid || !newStayPricing}
+                      className="min-h-[44px] px-5 rounded-xl bg-[#2D3E5E] hover:bg-[#1E293B] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
                     >
                       {submittingStay && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                       <span>Salvar e Iniciar Estadia</span>
