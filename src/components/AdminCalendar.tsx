@@ -21,9 +21,11 @@ import {
   CheckCircle2,
   Loader2,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import type { Pet, Tutor, Stay, StayStatus } from '@/types/schema';
 import { formatBRL } from '@/lib/pricingCalculator';
+import { deleteStayById } from '@/utils/petDeletion';
 
 const VALID_STAY_STATUSES: StayStatus[] = ['active', 'pending', 'completed'];
 
@@ -155,18 +157,24 @@ export interface AdminCalendarProps {
   tutors?: Map<string, Tutor>;
   /** Pre-fetched pets list from AdminDashboard */
   pets?: Pet[];
+  /** Restricts destructive reservation controls strictly to authenticated Admin users */
+  isAdmin?: boolean;
   /** Opens PetDetailModal when clicking a stay in the daily summary */
   onSelectPet?: (pet: Pet) => void;
   /** Quick approval action for pending stays directly from the daily summary */
   onApproveStay?: (stayId: string) => Promise<void> | void;
+  /** Admin-only delete trigger (delegated to parent modal when provided) */
+  onDeleteStay?: (stay: Stay) => void;
 }
 
 export const AdminCalendar: React.FC<AdminCalendarProps> = ({
   stays: externalStays,
   tutors: externalTutors,
   pets: externalPets,
+  isAdmin = false,
   onSelectPet,
   onApproveStay,
+  onDeleteStay,
 }) => {
   const todayKey = useMemo(() => toDateKey(new Date()), []);
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
@@ -184,6 +192,9 @@ export const AdminCalendar: React.FC<AdminCalendarProps> = ({
   );
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [approvingStayId, setApprovingStayId] = useState<string | null>(null);
+  const [localStayToDelete, setLocalStayToDelete] = useState<Stay | null>(null);
+  const [isDeletingLocalStay, setIsDeletingLocalStay] = useState<boolean>(false);
+  const [localDeleteError, setLocalDeleteError] = useState<string | null>(null);
 
   const fetchAndCacheFirestoreData = useCallback(async (isManualRefresh = false) => {
     if (isManualRefresh) {
@@ -472,6 +483,43 @@ export const AdminCalendar: React.FC<AdminCalendarProps> = ({
       await onApproveStay(stayId);
     } finally {
       setApprovingStayId(null);
+    }
+  };
+
+  const handleRequestDeleteStay = (e: React.MouseEvent, stay: Stay) => {
+    e.stopPropagation();
+    if (!isAdmin) return;
+    if (onDeleteStay) {
+      onDeleteStay(stay);
+      return;
+    }
+    setLocalDeleteError(null);
+    setLocalStayToDelete(stay);
+  };
+
+  const handleConfirmLocalDeleteStay = async () => {
+    if (!isAdmin || !localStayToDelete || isDeletingLocalStay) return;
+    setIsDeletingLocalStay(true);
+    setLocalDeleteError(null);
+    try {
+      const result = await deleteStayById(localStayToDelete.id);
+      if (result.success) {
+        const deletedId = localStayToDelete.id;
+        setLocalStays((prev) => prev.filter((s) => s.id !== deletedId));
+        if (cachedCalendarData) {
+          cachedCalendarData = {
+            ...cachedCalendarData,
+            stays: cachedCalendarData.stays.filter((s) => s.id !== deletedId),
+          };
+        }
+        setLocalStayToDelete(null);
+      } else {
+        setLocalDeleteError(result.error || 'Erro ao excluir a reserva.');
+      }
+    } catch (err: any) {
+      setLocalDeleteError(err?.message || 'Erro inesperado ao excluir reserva.');
+    } finally {
+      setIsDeletingLocalStay(false);
     }
   };
 
@@ -829,23 +877,39 @@ export const AdminCalendar: React.FC<AdminCalendarProps> = ({
                       </p>
                     )}
 
-                    {stay.status === 'pending' && onApproveStay && (
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          disabled={approvingStayId === stay.id}
-                          onClick={(e) => handleTriggerApprove(e, stay.id)}
-                          className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#92a8d1] hover:bg-[#7e96c4] disabled:opacity-50 border border-[#7b93c2] text-[#1E293B] text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                        >
-                          {approvingStayId === stay.id ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <CheckCircle2 className="w-4 h-4" />
-                          )}
-                          <span>Aprovar Hospedagem</span>
-                        </button>
+                    {(stay.status === 'pending' && onApproveStay) || isAdmin ? (
+                      <div className="pt-1 flex items-center gap-2">
+                        {stay.status === 'pending' && onApproveStay && (
+                          <button
+                            type="button"
+                            disabled={approvingStayId === stay.id}
+                            onClick={(e) => handleTriggerApprove(e, stay.id)}
+                            className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#92a8d1] hover:bg-[#7e96c4] disabled:opacity-50 border border-[#7b93c2] text-[#1E293B] text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          >
+                            {approvingStayId === stay.id ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-4 h-4" />
+                            )}
+                            <span>Aprovar Hospedagem</span>
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleRequestDeleteStay(e, stay)}
+                            aria-label={`Excluir reserva de ${petNames.join(', ')}`}
+                            title="Excluir esta reserva"
+                            className={`min-h-[44px] px-3.5 rounded-xl bg-[#FEE2E2] hover:bg-[#FCA5A5] text-[#991B1B] border border-[#FECACA] text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 ${
+                              !(stay.status === 'pending' && onApproveStay) ? 'w-full sm:w-auto sm:ml-auto' : ''
+                            }`}
+                          >
+                            <Trash2 className="w-4 h-4 shrink-0" />
+                            <span>Excluir</span>
+                          </button>
+                        )}
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 );
               })}
@@ -853,6 +917,86 @@ export const AdminCalendar: React.FC<AdminCalendarProps> = ({
           </div>
         )}
       </section>
+
+      {/* Standalone Reservation Delete Confirmation Modal (Admin Only) */}
+      {isAdmin && localStayToDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in"
+          onClick={() => {
+            if (!isDeletingLocalStay) setLocalStayToDelete(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="calendar-delete-stay-title"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-[#dec2cb]/60 w-full max-w-md rounded-3xl p-6 shadow-2xl text-[#1E293B] space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-[#f7cac9] text-[#7F1D1D] flex items-center justify-center shrink-0 border border-[#dec2cb]">
+                <Trash2 className="w-6 h-6" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 id="calendar-delete-stay-title" className="text-base font-bold text-[#1E293B]">
+                  Tem certeza que deseja excluir esta reserva?
+                </h3>
+                <p className="text-xs text-[#64748B] mt-1 leading-relaxed">
+                  Esta ação remove permanentemente a reserva do Firestore. A ficha cadastral do pet e do tutor será mantida.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-[#FAF8F9] border border-[#dec2cb]/60 text-xs space-y-1">
+              <p className="font-bold text-[#1E293B]">
+                {resolveStayPetNames(localStayToDelete).join(', ')}
+              </p>
+              <p className="text-[#475569] tabular-nums">
+                {formatDateTimeShort(localStayToDelete.checkInDate)} →{' '}
+                {formatDateTimeShort(localStayToDelete.checkOutDate)}
+              </p>
+            </div>
+
+            {localDeleteError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-[#FEE2E2] border border-[#FECACA] text-[#991B1B] text-xs font-semibold"
+              >
+                {localDeleteError}
+              </div>
+            )}
+
+            <div className="pt-2 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingLocalStay}
+                onClick={() => setLocalStayToDelete(null)}
+                className="min-h-[44px] px-4 rounded-xl border border-[#c5b9cd] bg-white hover:bg-[#FAF8F9] text-[#1E293B] text-xs font-bold transition cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingLocalStay}
+                onClick={handleConfirmLocalDeleteStay}
+                className="min-h-[44px] px-5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] active:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+              >
+                {isDeletingLocalStay ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Excluindo reserva...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    <span>Sim, Excluir Reserva</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

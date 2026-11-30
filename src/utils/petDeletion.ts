@@ -23,6 +23,34 @@ export interface CascadeDeleteResult {
   error?: string;
 }
 
+export interface StayDeleteResult {
+  success: boolean;
+  error?: string;
+}
+
+/**
+ * Deletes a single reservation document from the Firestore `stays` collection.
+ */
+export async function deleteStayById(stayId: string): Promise<StayDeleteResult> {
+  if (!stayId || !stayId.trim()) {
+    return {
+      success: false,
+      error: 'ID da reserva é obrigatório para exclusão.',
+    };
+  }
+
+  try {
+    await deleteDoc(doc(db, 'stays', stayId));
+    return { success: true };
+  } catch (err: any) {
+    console.error('Stay deletion failed:', err);
+    return {
+      success: false,
+      error: err?.message || 'Falha ao excluir a reserva do banco de dados.',
+    };
+  }
+}
+
 /**
  * Performs cascade deletion of a pet, all its associated stays,
  * and cleans up the tutor if no other pets remain under their profile.

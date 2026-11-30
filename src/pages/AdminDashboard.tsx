@@ -50,7 +50,7 @@ import { ImageLightboxModal } from '@/components/ImageLightboxModal';
 import { AdminCalendar } from '@/components/AdminCalendar';
 import { downloadGeneratedIcons } from '@/lib/pwaIconGenerator';
 import { sendNtfyAlert } from '@/lib/ntfy';
-import { cascadeDeletePet } from '@/utils/petDeletion';
+import { cascadeDeletePet, deleteStayById } from '@/utils/petDeletion';
 import { formatBRL } from '@/lib/pricingCalculator';
 
 // Exclusive Administrator Account (Xan)
@@ -145,9 +145,11 @@ export const AdminDashboard: React.FC = () => {
   const [failedAttempts, setFailedAttempts] = useState<number>(0);
   const [lockoutSeconds, setLockoutSeconds] = useState<number>(0);
 
-  // Cascade Pet Deletion State
+  // Cascade Pet Deletion & Individual Reservation Deletion State
   const [petToDelete, setPetToDelete] = useState<Pet | null>(null);
   const [isDeletingPet, setIsDeletingPet] = useState<boolean>(false);
+  const [stayToDelete, setStayToDelete] = useState<Stay | null>(null);
+  const [isDeletingStay, setIsDeletingStay] = useState<boolean>(false);
   const [deleteToast, setDeleteToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   // Change Password Modal State (Admin panel settings only)
@@ -449,6 +451,37 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  // Single Reservation Deletion Handler (Admin Only)
+  const handleConfirmDeleteStay = async () => {
+    if (!isAuthenticated || !stayToDelete || isDeletingStay) return;
+    setIsDeletingStay(true);
+    try {
+      const deletedId = stayToDelete.id;
+      const result = await deleteStayById(deletedId);
+      if (result.success) {
+        setStays((prev) => prev.filter((s) => s.id !== deletedId));
+        setStayToDelete(null);
+        setDeleteToast({
+          type: 'success',
+          message: 'Reserva excluída com sucesso.',
+        });
+        setTimeout(() => setDeleteToast(null), 5000);
+      } else {
+        setDeleteToast({
+          type: 'error',
+          message: result.error || 'Erro ao excluir a reserva.',
+        });
+      }
+    } catch (err: any) {
+      setDeleteToast({
+        type: 'error',
+        message: err?.message || 'Erro inesperado ao excluir reserva.',
+      });
+    } finally {
+      setIsDeletingStay(false);
+    }
+  };
+
   // Change Local Password Handler (Admin Panel Settings)
   const handleChangePassword = (e: React.FormEvent) => {
     e.preventDefault();
@@ -703,6 +736,7 @@ export const AdminDashboard: React.FC = () => {
         allPets={pets}
         tutor={selectedPet ? tutors.get(selectedPet.tutorId) || null : null}
         isOpen={isDetailModalOpen}
+        isAdmin={isAuthenticated}
         onClose={() => {
           setIsDetailModalOpen(false);
           setSelectedPet(null);
@@ -718,6 +752,14 @@ export const AdminDashboard: React.FC = () => {
           setDeleteToast({
             type: 'success',
             message: 'Ficha do pet e estadias associadas excluídas com sucesso.',
+          });
+          setTimeout(() => setDeleteToast(null), 5000);
+        }}
+        onStayDeleted={(deletedStayId) => {
+          setStays((prev) => prev.filter((s) => s.id !== deletedStayId));
+          setDeleteToast({
+            type: 'success',
+            message: 'Reserva excluída com sucesso.',
           });
           setTimeout(() => setDeleteToast(null), 5000);
         }}
@@ -796,6 +838,94 @@ export const AdminDashboard: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Single Reservation Delete Confirmation Modal (Admin Only) */}
+      {isAuthenticated && stayToDelete && (() => {
+        const tutorForStay = tutors.get(stayToDelete.tutorId);
+        const stayPetNames =
+          Array.isArray(stayToDelete.petIds) && stayToDelete.petIds.length > 0
+            ? stayToDelete.petIds
+                .map((id, idx) => petsByIdMap.get(id)?.nameAndBreed || stayToDelete.petNames?.[idx])
+                .filter(Boolean)
+            : stayToDelete.petNames && stayToDelete.petNames.length > 0
+              ? stayToDelete.petNames
+              : [petsByIdMap.get(stayToDelete.petId)?.nameAndBreed || 'Pet'];
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in"
+            onClick={() => {
+              if (!isDeletingStay) setStayToDelete(null);
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="admin-delete-stay-title"
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white border border-[#dec2cb]/60 w-full max-w-md rounded-3xl p-6 shadow-2xl text-[#1E293B] space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-[#f7cac9] text-[#7F1D1D] flex items-center justify-center shrink-0 border border-[#dec2cb]">
+                  <Trash2 className="w-6 h-6" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 id="admin-delete-stay-title" className="text-base font-bold text-[#1E293B]">
+                    Tem certeza que deseja excluir esta reserva?
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-1 leading-relaxed">
+                    Esta ação é <strong>permanente e irreversível</strong>. Apenas o registro desta reserva será removido do Firestore; a ficha do pet e do tutor serão mantidas.
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-[#FAF8F9] border border-[#dec2cb]/60 text-xs space-y-1">
+                <p className="font-bold text-[#1E293B]">
+                  {stayPetNames.join(', ')}
+                </p>
+                {tutorForStay?.fullName && (
+                  <p className="text-[#64748B]">Tutor: {tutorForStay.fullName}</p>
+                )}
+                <p className="text-[#475569] tabular-nums">
+                  Entrada: {new Date(stayToDelete.checkInDate).toLocaleString('pt-BR')}
+                </p>
+                <p className="text-[#475569] tabular-nums">
+                  Saída: {new Date(stayToDelete.checkOutDate).toLocaleString('pt-BR')}
+                </p>
+              </div>
+
+              <div className="pt-2 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isDeletingStay}
+                  onClick={() => setStayToDelete(null)}
+                  className="min-h-[44px] px-4 rounded-xl border border-[#c5b9cd] bg-white hover:bg-[#FAF8F9] text-[#1E293B] text-xs font-bold transition cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingStay}
+                  onClick={handleConfirmDeleteStay}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] active:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm shadow-red-500/20"
+                >
+                  {isDeletingStay ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Excluindo reserva...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-4 h-4" />
+                      <span>Sim, Excluir Reserva</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Global Action / Delete Toast Notification */}
       {deleteToast && (
@@ -1062,11 +1192,13 @@ export const AdminDashboard: React.FC = () => {
           stays={stays}
           tutors={tutors}
           pets={pets}
+          isAdmin={isAuthenticated}
           onSelectPet={(pet) => {
             setSelectedPet(pet);
             setIsDetailModalOpen(true);
           }}
           onApproveStay={handleApproveStay}
+          onDeleteStay={(stay) => setStayToDelete(stay)}
         />
       ) : (
         <>
@@ -1344,15 +1476,36 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 <div className="mt-3.5 space-y-2">
-                  {isPending && latestStay && (
-                    <button
-                      type="button"
-                      onClick={() => handleApproveStay(latestStay.id)}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#92a8d1] hover:bg-[#7e96c4] active:scale-[0.99] border border-[#7b93c2] text-[#1E293B] text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-[#1E293B]" />
-                      <span>Aprovar Hospedagem (Iniciar Check-in)</span>
-                    </button>
+                  {latestStay && (isPending || isAuthenticated) && (
+                    <div className="flex items-center gap-2">
+                      {isPending && (
+                        <button
+                          type="button"
+                          onClick={() => handleApproveStay(latestStay.id)}
+                          className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#92a8d1] hover:bg-[#7e96c4] active:scale-[0.99] border border-[#7b93c2] text-[#1E293B] text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4 text-[#1E293B] shrink-0" />
+                          <span>Aprovar Hospedagem</span>
+                        </button>
+                      )}
+                      {isAuthenticated && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setStayToDelete(latestStay);
+                          }}
+                          aria-label={`Excluir reserva de ${pet.nameAndBreed}`}
+                          title="Excluir apenas esta reserva (mantém a ficha do pet)"
+                          className={`min-h-[44px] px-3 rounded-xl bg-white hover:bg-[#FEE2E2] text-[#991B1B] border border-[#FECACA] text-xs font-bold flex items-center justify-center gap-1.5 transition shrink-0 cursor-pointer shadow-xs ${
+                            !isPending ? 'w-full' : ''
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Excluir Reserva</span>
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   <div className="flex items-center gap-2">
