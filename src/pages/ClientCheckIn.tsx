@@ -41,7 +41,13 @@ import {
 import { formatBrazilianPhone, isValidBrazilianPhone } from '@/utils/phone';
 import { compressImageToDataUrl } from '@/utils/imageCompression';
 import { sendNtfyAlert } from '@/lib/ntfy';
-import { calculateStayPricing, formatBRL, validateStayChronology } from '@/lib/pricingCalculator';
+import {
+  calculateStayPricing,
+  formatBRL,
+  validateStayChronology,
+  validateOperationalHours,
+  OPERATIONAL_HOURS_ERROR,
+} from '@/lib/pricingCalculator';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
 import { ClientReservations } from '@/components/ClientReservations';
 import type { Tutor, Pet, Stay, StayStatus } from '@/types/schema';
@@ -219,6 +225,11 @@ export const ClientCheckIn: React.FC = () => {
     formData.checkOutDate,
     formData.checkOutTime,
   ]);
+
+  // Operational hours validation (strictly 08:00 to 20:00 for check-in & check-out)
+  const stayHoursValidation = useMemo(() => {
+    return validateOperationalHours(formData.checkInTime, formData.checkOutTime);
+  }, [formData.checkInTime, formData.checkOutTime]);
 
   // Live 24-Hour Cycle + Half-Day Dynamic Pricing Quote (multiplied by petsList.length)
   const livePricingQuote = useMemo(() => {
@@ -456,6 +467,11 @@ export const ClientCheckIn: React.FC = () => {
       !formData.checkOutTime
     ) {
       alert('Por favor informe as datas e horários completos de Check-in e Check-out.');
+      return;
+    }
+
+    if (!stayHoursValidation.isValid) {
+      alert(stayHoursValidation.error || OPERATIONAL_HOURS_ERROR);
       return;
     }
 
@@ -1745,14 +1761,21 @@ export const ClientCheckIn: React.FC = () => {
 
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                        Horário de Check-in *
+                        Horário de Check-in * (08:00 às 20:00)
                       </label>
                       <input
                         type="time"
                         required
+                        min="08:00"
+                        max="20:00"
                         value={formData.checkInTime}
                         onChange={(e) => updateField('checkInTime', e.target.value)}
-                        className="w-full min-h-[52px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition"
+                        aria-invalid={!stayHoursValidation.isCheckInValid}
+                        className={`w-full min-h-[52px] bg-white border focus:ring-2 rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition ${
+                          !stayHoursValidation.isCheckInValid
+                            ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                            : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                        }`}
                       />
                     </div>
                   </div>
@@ -1779,22 +1802,34 @@ export const ClientCheckIn: React.FC = () => {
 
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                        Horário de Check-out Previsto *
+                        Horário de Check-out Previsto * (08:00 às 20:00)
                       </label>
                       <input
                         type="time"
                         required
+                        min="08:00"
+                        max="20:00"
                         value={formData.checkOutTime}
                         onChange={(e) => updateField('checkOutTime', e.target.value)}
-                        aria-invalid={Boolean(stayChronology.error)}
+                        aria-invalid={Boolean(stayChronology.error) || !stayHoursValidation.isCheckOutValid}
                         className={`w-full min-h-[52px] bg-white border focus:ring-2 rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition ${
-                          stayChronology.error
+                          stayChronology.error || !stayHoursValidation.isCheckOutValid
                             ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
                             : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
                         }`}
                       />
                     </div>
                   </div>
+
+                  {stayHoursValidation.error && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs font-bold text-[#7F1D1D] flex items-center gap-2"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{stayHoursValidation.error}</span>
+                    </div>
+                  )}
 
                   {stayChronology.error && (
                     <div
@@ -2022,6 +2057,7 @@ export const ClientCheckIn: React.FC = () => {
                       !formData.checkInTime ||
                       !formData.checkOutDate ||
                       !formData.checkOutTime ||
+                      !stayHoursValidation.isValid ||
                       !stayChronology.isValid ||
                       !livePricingQuote ||
                       !dateConfirmationChecked

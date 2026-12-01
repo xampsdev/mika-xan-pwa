@@ -19,7 +19,14 @@ import {
   Minus,
   Plus,
 } from 'lucide-react';
-import { calculateStayPricing, formatBRL, validateStayChronology } from '@/lib/pricingCalculator';
+import {
+  calculateStayPricing,
+  formatBRL,
+  validateStayChronology,
+  validateOperationalHours,
+  OPERATIONAL_MIN_TIME,
+  OPERATIONAL_MAX_TIME,
+} from '@/lib/pricingCalculator';
 
 interface PricingCalculatorModalProps {
   isOpen: boolean;
@@ -49,6 +56,10 @@ export const PricingCalculatorModal: React.FC<PricingCalculatorModalProps> = ({
   const chronology = useMemo(() => {
     return validateStayChronology(checkInDate, checkInTime, checkOutDate, checkOutTime);
   }, [checkInDate, checkInTime, checkOutDate, checkOutTime]);
+
+  const operationalHours = useMemo(() => {
+    return validateOperationalHours(checkInTime, checkOutTime);
+  }, [checkInTime, checkOutTime]);
 
   const pricing = useMemo(() => {
     return calculateStayPricing(checkInDate, checkInTime, checkOutDate, checkOutTime, dogCount);
@@ -264,12 +275,21 @@ export const PricingCalculatorModal: React.FC<PricingCalculatorModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[10px] text-[#64748B] font-bold mb-0.5">Horário</label>
+                <label className="block text-[10px] text-[#64748B] font-bold mb-0.5">
+                  Horário (08:00–20:00)
+                </label>
                 <input
                   type="time"
+                  min={OPERATIONAL_MIN_TIME}
+                  max={OPERATIONAL_MAX_TIME}
                   value={checkInTime}
                   onChange={(e) => setCheckInTime(e.target.value)}
-                  className="w-full min-h-[44px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] rounded-xl px-3 py-2 text-sm text-[#1E293B] font-mono"
+                  aria-invalid={operationalHours.checkInInvalid}
+                  className={`w-full min-h-[44px] bg-white border focus:ring-2 rounded-xl px-3 py-2 text-sm text-[#1E293B] font-mono ${
+                    operationalHours.checkInInvalid
+                      ? 'border-[#DC2626] focus:ring-[#f7cac9]'
+                      : 'border-[#c5b9cd] focus:ring-[#92a8d1]'
+                  }`}
                 />
               </div>
             </div>
@@ -295,14 +315,18 @@ export const PricingCalculatorModal: React.FC<PricingCalculatorModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[10px] text-[#64748B] font-bold mb-0.5">Horário</label>
+                <label className="block text-[10px] text-[#64748B] font-bold mb-0.5">
+                  Horário (08:00–20:00)
+                </label>
                 <input
                   type="time"
+                  min={OPERATIONAL_MIN_TIME}
+                  max={OPERATIONAL_MAX_TIME}
                   value={checkOutTime}
                   onChange={(e) => setCheckOutTime(e.target.value)}
-                  aria-invalid={Boolean(chronology.error)}
+                  aria-invalid={Boolean(chronology.error) || operationalHours.checkOutInvalid}
                   className={`w-full min-h-[44px] bg-white border focus:ring-2 rounded-xl px-3 py-2 text-sm text-[#1E293B] font-mono ${
-                    chronology.error
+                    chronology.error || operationalHours.checkOutInvalid
                       ? 'border-[#DC2626] focus:ring-[#f7cac9]'
                       : 'border-[#c5b9cd] focus:ring-[#92a8d1]'
                   }`}
@@ -310,6 +334,16 @@ export const PricingCalculatorModal: React.FC<PricingCalculatorModalProps> = ({
               </div>
             </div>
           </div>
+
+          {operationalHours.error && (
+            <div
+              role="alert"
+              className="p-3 rounded-2xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs font-bold text-[#7F1D1D] flex items-center gap-2"
+            >
+              <Info className="w-4 h-4 shrink-0" />
+              <span>{operationalHours.error}</span>
+            </div>
+          )}
 
           {chronology.error && (
             <div
@@ -409,7 +443,7 @@ export const PricingCalculatorModal: React.FC<PricingCalculatorModalProps> = ({
 
           <button
             type="button"
-            disabled={!pricing || !chronology.isValid}
+            disabled={!pricing || !chronology.isValid || !operationalHours.isValid}
             onClick={handleCopyWhatsApp}
             className="min-h-[44px] px-5 rounded-xl bg-[#2D3E5E] hover:bg-[#1E293B] active:scale-[0.99] text-white text-xs font-bold transition flex items-center gap-2 shadow-sm disabled:opacity-50 cursor-pointer"
           >

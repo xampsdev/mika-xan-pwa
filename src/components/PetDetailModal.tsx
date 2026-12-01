@@ -45,7 +45,14 @@ import {
 } from 'lucide-react';
 import { compressImageToDataUrl, processVaccinationCardFile } from '@/utils/imageCompression';
 import { cascadeDeletePet, deleteStayById } from '@/utils/petDeletion';
-import { calculateStayPricing, formatBRL, validateStayChronology } from '@/lib/pricingCalculator';
+import {
+  calculateStayPricing,
+  formatBRL,
+  validateStayChronology,
+  validateOperationalHours,
+  OPERATIONAL_MIN_TIME,
+  OPERATIONAL_MAX_TIME,
+} from '@/lib/pricingCalculator';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
 import type { Pet, Tutor, Stay, StayStatus } from '@/types/schema';
 
@@ -115,17 +122,33 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
   const [isDeletingStay, setIsDeletingStay] = useState<boolean>(false);
   const [stayDeleteError, setStayDeleteError] = useState<string | null>(null);
 
+  // Helper to produce local YYYY-MM-DDTHH:mm within operational hours (08:00–20:00)
+  const formatLocalDateWithTime = (daysOffset: number, timeHHmm: string) => {
+    const d = new Date();
+    d.setDate(d.getDate() + daysOffset);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${timeHHmm}`;
+  };
+
   // New Stay Form State
   const [showNewStayForm, setShowNewStayForm] = useState<boolean>(false);
-  const [newStayCheckIn, setNewStayCheckIn] = useState<string>(
-    new Date().toISOString().slice(0, 16)
+  const [newStayCheckIn, setNewStayCheckIn] = useState<string>(() =>
+    formatLocalDateWithTime(0, '09:00')
   );
-  const [newStayCheckOut, setNewStayCheckOut] = useState<string>(
-    new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 16)
+  const [newStayCheckOut, setNewStayCheckOut] = useState<string>(() =>
+    formatLocalDateWithTime(2, '18:00')
   );
   const [newStayNotes, setNewStayNotes] = useState<string>('');
   const [newStayDogCount, setNewStayDogCount] = useState<number>(1);
   const [submittingStay, setSubmittingStay] = useState<boolean>(false);
+
+  // Admin Reservation Date/Time Edit State per stay
+  const [editingDatesStayId, setEditingDatesStayId] = useState<string | null>(null);
+  const [editStayInDate, setEditStayInDate] = useState<string>('');
+  const [editStayInTime, setEditStayInTime] = useState<string>('09:00');
+  const [editStayOutDate, setEditStayOutDate] = useState<string>('');
+  const [editStayOutTime, setEditStayOutTime] = useState<string>('18:00');
+  const [savingDatesStayId, setSavingDatesStayId] = useState<string | null>(null);
 
   // Price Adjustment State per stay
   const [editingPriceStayId, setEditingPriceStayId] = useState<string | null>(null);
@@ -133,11 +156,15 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
   const [adjustedReasonInput, setAdjustedReasonInput] = useState<string>('');
   const [savingPriceStayId, setSavingPriceStayId] = useState<string | null>(null);
 
-  // Live Pricing for New Stay form inside modal
+  // Live Chronology & Operational Hours Validation for New Stay form inside modal
   const newStayChronology = useMemo(() => {
     const [inDate = '', inTime = ''] = (newStayCheckIn || '').split('T');
     const [outDate = '', outTime = ''] = (newStayCheckOut || '').split('T');
     return validateStayChronology(inDate, inTime, outDate, outTime);
+  }, [newStayCheckIn, newStayCheckOut]);
+
+  const newStayOperationalHours = useMemo(() => {
+    return validateOperationalHours(newStayCheckIn, newStayCheckOut);
   }, [newStayCheckIn, newStayCheckOut]);
 
   const newStayPricing = useMemo(() => {
@@ -146,6 +173,20 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
     const [outDate, outTime] = newStayCheckOut.split('T');
     return calculateStayPricing(inDate, inTime, outDate, outTime, newStayDogCount);
   }, [newStayCheckIn, newStayCheckOut, newStayDogCount]);
+
+  // Live Chronology & Operational Hours Validation for Admin Reservation Edit view
+  const editStayDatesChronology = useMemo(() => {
+    return validateStayChronology(
+      editStayInDate,
+      editStayInTime,
+      editStayOutDate,
+      editStayOutTime
+    );
+  }, [editStayInDate, editStayInTime, editStayOutDate, editStayOutTime]);
+
+  const editStayDatesOperationalHours = useMemo(() => {
+    return validateOperationalHours(editStayInTime, editStayOutTime);
+  }, [editStayInTime, editStayOutTime]);
 
   useEffect(() => {
     if (pet) {
@@ -497,6 +538,59 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
     }
   };
 
+  // Save edited dates/times for an existing stay (Admin Reservation Edit View)
+  const handleSaveStayDates = async (stay: Stay) => {
+    if (!isAdmin) return;
+    const hoursValidation = validateOperationalHours(editStayInTime, editStayOutTime);
+    const chronology = validateStayChronology(
+      editStayInDate,
+      editStayInTime,
+      editStayOutDate,
+      editStayOutTime
+    );
+    const stayDogCount =
+      stay.dogCount ||
+      stay.pricingBreakdown?.dogCount ||
+      (stay.petIds && stay.petIds.length > 0 ? stay.petIds.length : 1);
+    const recalculated = calculateStayPricing(
+      editStayInDate,
+      editStayInTime,
+      editStayOutDate,
+      editStayOutTime,
+      stayDogCount
+    );
+
+    if (!hoursValidation.isValid || !chronology.isValid || !recalculated) {
+      return;
+    }
+
+    setSavingDatesStayId(stay.id);
+    try {
+      const nextCheckIn = `${editStayInDate}T${editStayInTime}`;
+      const nextCheckOut = `${editStayOutDate}T${editStayOutTime}`;
+
+      await updateDoc(
+        doc(db, 'stays', stay.id),
+        deepCleanUndefined({
+          checkInDate: nextCheckIn,
+          checkOutDate: nextCheckOut,
+          estimatedTotal: recalculated.totalPrice,
+          finalTotal: recalculated.totalPrice,
+          totalPrice: recalculated.totalPrice,
+          totalHours: recalculated.totalHours,
+          pricingBreakdown: deepCleanUndefined(recalculated),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      setEditingDatesStayId(null);
+    } catch (err) {
+      console.error('Error updating stay dates:', err);
+      alert('Erro ao atualizar datas da reserva.');
+    } finally {
+      setSavingDatesStayId(null);
+    }
+  };
+
   // Create New Stay Record
   const handleCreateNewStay = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -504,10 +598,11 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
 
     const [inDate = '', inTime = ''] = newStayCheckIn.split('T');
     const [outDate = '', outTime = ''] = newStayCheckOut.split('T');
+    const hoursValidation = validateOperationalHours(inTime, outTime);
     const chronology = validateStayChronology(inDate, inTime, outDate, outTime);
     const pricing = calculateStayPricing(inDate, inTime, outDate, outTime, newStayDogCount);
 
-    if (!chronology.isValid || !pricing) {
+    if (!hoursValidation.isValid || !chronology.isValid || !pricing) {
       return;
     }
 
@@ -1313,20 +1408,25 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        Data e Hora de Check-in *
+                        Data e Hora de Check-in * <span className="font-normal text-[#64748B]">(08:00–20:00)</span>
                       </label>
                       <input
                         type="datetime-local"
                         required
                         value={newStayCheckIn}
                         onChange={(e) => setNewStayCheckIn(e.target.value)}
-                        className="w-full min-h-[48px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] font-mono"
+                        aria-invalid={newStayOperationalHours.checkInInvalid}
+                        className={`w-full min-h-[48px] bg-white border focus:ring-2 rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] font-mono ${
+                          newStayOperationalHours.checkInInvalid
+                            ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                            : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                        }`}
                       />
                     </div>
 
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        Data e Hora de Check-out Previsto *
+                        Data e Hora de Check-out Previsto * <span className="font-normal text-[#64748B]">(08:00–20:00)</span>
                       </label>
                       <input
                         type="datetime-local"
@@ -1334,15 +1434,25 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
                         min={newStayCheckIn || undefined}
                         value={newStayCheckOut}
                         onChange={(e) => setNewStayCheckOut(e.target.value)}
-                        aria-invalid={Boolean(newStayChronology.error)}
+                        aria-invalid={Boolean(newStayChronology.error) || newStayOperationalHours.checkOutInvalid}
                         className={`w-full min-h-[48px] bg-white border focus:ring-2 rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] font-mono ${
-                          newStayChronology.error
+                          newStayChronology.error || newStayOperationalHours.checkOutInvalid
                             ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
                             : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
                         }`}
                       />
                     </div>
                   </div>
+
+                  {newStayOperationalHours.error && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs font-bold text-[#7F1D1D] flex items-center gap-2"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{newStayOperationalHours.error}</span>
+                    </div>
+                  )}
 
                   {newStayChronology.error && (
                     <div
@@ -1426,7 +1536,12 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
                     </button>
                     <button
                       type="submit"
-                      disabled={submittingStay || !newStayChronology.isValid || !newStayPricing}
+                      disabled={
+                        submittingStay ||
+                        !newStayOperationalHours.isValid ||
+                        !newStayChronology.isValid ||
+                        !newStayPricing
+                      }
                       className="min-h-[44px] px-5 rounded-xl bg-[#2D3E5E] hover:bg-[#1E293B] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
                     >
                       {submittingStay && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -1648,23 +1763,202 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
                                   </div>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isAdjustingThisPrice) {
-                                      setEditingPriceStayId(null);
-                                    } else {
-                                      setEditingPriceStayId(stay.id);
-                                      setAdjustedPriceInput(String(finalOrEstTotal));
-                                      setAdjustedReasonInput(stay.adminPricingAdjustmentReason || '');
-                                    }
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg bg-[#FAF8F9] hover:bg-[#c5b9cd]/30 border border-[#dec2cb] text-[11px] font-bold text-[#1E293B] flex items-center gap-1 transition cursor-pointer"
-                                >
-                                  <Edit3 className="w-3 h-3 text-[#2D3E5E]" />
-                                  <span>{isAdjustingThisPrice ? 'Fechar Ajuste' : 'Ajustar Valor'}</span>
-                                </button>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (editingDatesStayId === stay.id) {
+                                          setEditingDatesStayId(null);
+                                        } else {
+                                          const inParts = stay.checkInDate?.includes('T')
+                                            ? stay.checkInDate.split('T')
+                                            : [stay.checkInDate || '', '09:00'];
+                                          const outParts = stay.checkOutDate?.includes('T')
+                                            ? stay.checkOutDate.split('T')
+                                            : [stay.checkOutDate || '', '18:00'];
+                                          setEditingDatesStayId(stay.id);
+                                          setEditStayInDate(inParts[0].slice(0, 10));
+                                          setEditStayInTime((inParts[1] || '09:00').slice(0, 5));
+                                          setEditStayOutDate(outParts[0].slice(0, 10));
+                                          setEditStayOutTime((outParts[1] || '18:00').slice(0, 5));
+                                          setEditingPriceStayId(null);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg bg-[#FAF8F9] hover:bg-[#c5b9cd]/30 border border-[#dec2cb] text-[11px] font-bold text-[#1E293B] flex items-center gap-1 transition cursor-pointer"
+                                    >
+                                      <Calendar className="w-3 h-3 text-[#2D3E5E]" />
+                                      <span>{editingDatesStayId === stay.id ? 'Fechar Datas' : 'Editar Datas'}</span>
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isAdjustingThisPrice) {
+                                        setEditingPriceStayId(null);
+                                      } else {
+                                        setEditingPriceStayId(stay.id);
+                                        setAdjustedPriceInput(String(finalOrEstTotal));
+                                        setAdjustedReasonInput(stay.adminPricingAdjustmentReason || '');
+                                        setEditingDatesStayId(null);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-[#FAF8F9] hover:bg-[#c5b9cd]/30 border border-[#dec2cb] text-[11px] font-bold text-[#1E293B] flex items-center gap-1 transition cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3 h-3 text-[#2D3E5E]" />
+                                    <span>{isAdjustingThisPrice ? 'Fechar Ajuste' : 'Ajustar Valor'}</span>
+                                  </button>
+                                </div>
                               </div>
+
+                              {/* Inline Admin Reservation Date/Time Editor (08:00–20:00 Enforced) */}
+                              {isAdmin && editingDatesStayId === stay.id && (() => {
+                                const previewEditPricing = calculateStayPricing(
+                                  editStayInDate,
+                                  editStayInTime,
+                                  editStayOutDate,
+                                  editStayOutTime,
+                                  stayDogCount
+                                );
+                                return (
+                                  <div className="p-3 bg-[#FAF8F9] rounded-xl border border-[#dec2cb] space-y-2.5 text-xs animate-in fade-in">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      <div>
+                                        <label className="block text-[10px] font-bold text-[#1E293B] mb-0.5">
+                                          Data de Entrada *
+                                        </label>
+                                        <input
+                                          type="date"
+                                          required
+                                          value={editStayInDate}
+                                          onChange={(e) => setEditStayInDate(e.target.value)}
+                                          className="w-full min-h-[40px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#1E293B]"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold text-[#1E293B] mb-0.5">
+                                          Horário de Entrada * (08:00–20:00)
+                                        </label>
+                                        <input
+                                          type="time"
+                                          required
+                                          min={OPERATIONAL_MIN_TIME}
+                                          max={OPERATIONAL_MAX_TIME}
+                                          value={editStayInTime}
+                                          onChange={(e) => setEditStayInTime(e.target.value)}
+                                          aria-invalid={editStayDatesOperationalHours.checkInInvalid}
+                                          className={`w-full min-h-[40px] bg-white border focus:ring-2 rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#1E293B] ${
+                                            editStayDatesOperationalHours.checkInInvalid
+                                              ? 'border-[#DC2626] focus:ring-[#f7cac9]'
+                                              : 'border-[#c5b9cd] focus:ring-[#92a8d1]'
+                                          }`}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold text-[#1E293B] mb-0.5">
+                                          Data de Saída *
+                                        </label>
+                                        <input
+                                          type="date"
+                                          required
+                                          min={editStayInDate || undefined}
+                                          value={editStayOutDate}
+                                          onChange={(e) => setEditStayOutDate(e.target.value)}
+                                          aria-invalid={Boolean(editStayDatesChronology.error)}
+                                          className={`w-full min-h-[40px] bg-white border focus:ring-2 rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#1E293B] ${
+                                            editStayDatesChronology.error
+                                              ? 'border-[#DC2626] focus:ring-[#f7cac9]'
+                                              : 'border-[#c5b9cd] focus:ring-[#92a8d1]'
+                                          }`}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold text-[#1E293B] mb-0.5">
+                                          Horário de Saída * (08:00–20:00)
+                                        </label>
+                                        <input
+                                          type="time"
+                                          required
+                                          min={OPERATIONAL_MIN_TIME}
+                                          max={OPERATIONAL_MAX_TIME}
+                                          value={editStayOutTime}
+                                          onChange={(e) => setEditStayOutTime(e.target.value)}
+                                          aria-invalid={
+                                            Boolean(editStayDatesChronology.error) ||
+                                            editStayDatesOperationalHours.checkOutInvalid
+                                          }
+                                          className={`w-full min-h-[40px] bg-white border focus:ring-2 rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#1E293B] ${
+                                            editStayDatesChronology.error ||
+                                            editStayDatesOperationalHours.checkOutInvalid
+                                              ? 'border-[#DC2626] focus:ring-[#f7cac9]'
+                                              : 'border-[#c5b9cd] focus:ring-[#92a8d1]'
+                                          }`}
+                                        />
+                                      </div>
+                                    </div>
+
+                                    {editStayDatesOperationalHours.error && (
+                                      <div
+                                        role="alert"
+                                        className="p-2.5 rounded-xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs font-bold text-[#7F1D1D] flex items-center gap-2"
+                                      >
+                                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                                        <span>{editStayDatesOperationalHours.error}</span>
+                                      </div>
+                                    )}
+
+                                    {editStayDatesChronology.error && (
+                                      <div
+                                        role="alert"
+                                        className="p-2.5 rounded-xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs font-bold text-[#7F1D1D] flex items-center gap-2"
+                                      >
+                                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                                        <span>{editStayDatesChronology.error}</span>
+                                      </div>
+                                    )}
+
+                                    {previewEditPricing && (
+                                      <div className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-white border border-[#dec2cb]/60 text-[11px]">
+                                        <span className="text-[#475569]">
+                                          Novo total ({previewEditPricing.totalHours}h • {previewEditPricing.summaryText}):
+                                        </span>
+                                        <span className="font-black text-[#1E293B] tabular-nums">
+                                          {formatBRL(previewEditPricing.totalPrice)}
+                                        </span>
+                                      </div>
+                                    )}
+
+                                    <div className="flex justify-end gap-2 pt-1 border-t border-[#dec2cb]/40">
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingDatesStayId(null)}
+                                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#c5b9cd] bg-white text-[#1E293B] text-xs font-bold cursor-pointer"
+                                      >
+                                        Cancelar
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          savingDatesStayId === stay.id ||
+                                          !editStayDatesOperationalHours.isValid ||
+                                          !editStayDatesChronology.isValid ||
+                                          !previewEditPricing
+                                        }
+                                        onClick={() => handleSaveStayDates(stay)}
+                                        className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#2D3E5E] hover:bg-[#1E293B] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1 shadow-sm cursor-pointer"
+                                      >
+                                        {savingDatesStayId === stay.id ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        ) : (
+                                          <Check className="w-3.5 h-3.5 text-[#92a8d1]" />
+                                        )}
+                                        <span>Salvar Datas</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
 
                               {/* Inline Adjustment Editor & Cycles Breakdown */}
                               {isAdjustingThisPrice && (

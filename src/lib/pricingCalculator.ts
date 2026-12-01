@@ -216,6 +216,87 @@ export function formatBRL(amount: number): string {
  *    - > 0.5 hours to <= 6.0 hours: +0.5 diária (Meia Diária: R$ 39,50, R$ 44,50 or R$ 60,00 based on checkout day tier)
  *    - > 6.0 hours: +1.0 full diária (R$ 79,00, R$ 89,00 or R$ 120,00 based on checkout day tier)
  */
+export const MIN_OPERATIONAL_HOUR = 8;
+export const MAX_OPERATIONAL_HOUR = 20;
+export const OPERATIONAL_MIN_TIME = '08:00';
+export const OPERATIONAL_MAX_TIME = '20:00';
+export const OPERATIONAL_HOURS_ERROR =
+  'O horário permitido para entrada e saída é entre 08:00 e 20:00.';
+
+/**
+ * Extracts hours and minutes from either "HH:mm" or "YYYY-MM-DDTHH:mm..." strings
+ * and validates that the time falls strictly within 08:00 to 20:00 inclusive.
+ */
+export function isWithinOperationalHours(timeOrDateTime: string): boolean {
+  if (!timeOrDateTime || typeof timeOrDateTime !== 'string') return false;
+  const trimmed = timeOrDateTime.trim();
+  const timePart = trimmed.includes('T') ? trimmed.split('T')[1] || '' : trimmed;
+  const match = timePart.match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return false;
+
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+
+  if (
+    !Number.isInteger(hours) ||
+    !Number.isInteger(minutes) ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59
+  ) {
+    return false;
+  }
+
+  if (hours < MIN_OPERATIONAL_HOUR || hours > MAX_OPERATIONAL_HOUR) {
+    return false;
+  }
+
+  if (hours === MAX_OPERATIONAL_HOUR && minutes > 0) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Validates check-in and check-out times against operational hours (08:00 to 20:00).
+ * Empty strings are ignored until filled so partially completed forms do not show premature errors.
+ */
+export function validateOperationalHours(
+  checkInTime: string,
+  checkOutTime: string
+): {
+  isCheckInValid: boolean;
+  isCheckOutValid: boolean;
+  checkInInvalid: boolean;
+  checkOutInvalid: boolean;
+  isValid: boolean;
+  error: string | null;
+} {
+  const extractTime = (val: string) => {
+    const trimmed = (val || '').trim();
+    if (!trimmed) return '';
+    return trimmed.includes('T') ? (trimmed.split('T')[1] || '').trim() : trimmed;
+  };
+
+  const inTime = extractTime(checkInTime);
+  const outTime = extractTime(checkOutTime);
+
+  const isCheckInValid = !inTime || isWithinOperationalHours(inTime);
+  const isCheckOutValid = !outTime || isWithinOperationalHours(outTime);
+  const isValid = isCheckInValid && isCheckOutValid;
+
+  return {
+    isCheckInValid,
+    isCheckOutValid,
+    checkInInvalid: !isCheckInValid,
+    checkOutInvalid: !isCheckOutValid,
+    isValid,
+    error: isValid ? null : OPERATIONAL_HOURS_ERROR,
+  };
+}
+
 /**
  * Validates that check-out occurs strictly after check-in.
  * Also catches checkOutDate < checkInDate immediately before times are filled.
