@@ -38,6 +38,10 @@ import {
   OPERATIONAL_HOURS_ERROR,
 } from '@/lib/pricingCalculator';
 import type { Tutor, Pet, Stay, StayStatus } from '@/types/schema';
+import {
+  parseStayDateTime,
+  resolveEffectiveStayStatus,
+} from '@/hooks/useAutoActivateStays';
 
 type ReservationSegment = 'pending' | 'active' | 'completed';
 
@@ -77,22 +81,6 @@ function splitDateTimeParts(isoStr: string | undefined | null): { date: string; 
 }
 
 /**
- * Parses a stay date/datetime string into a local Date object for future-check comparison.
- */
-function parseStayDateTime(isoStr: string | undefined | null): Date | null {
-  if (!isoStr || typeof isoStr !== 'string') return null;
-  const trimmed = isoStr.trim();
-  if (!trimmed) return null;
-  // Normalize "YYYY-MM-DD" without time to end of morning or start of day locally
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const [y, m, d] = trimmed.split('-').map(Number);
-    return new Date(y, m - 1, d, 0, 0, 0);
-  }
-  const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-/**
  * Formats an ISO date/datetime string into readable Brazilian Portuguese format ("DD/MM/YYYY às HH:mm").
  */
 function formatDateTimeBR(isoStr: string | undefined | null): string {
@@ -125,13 +113,13 @@ function getStayDogCount(stay: Stay): number {
 
 /**
  * Strictly determines whether a stay is eligible for client self-service editing:
- * status must be 'pending' AND check-in timestamp must be strictly in the future.
+ * effective status must be 'pending' AND check-in timestamp must be strictly in the future.
  */
-function canClientEditStay(stay: Stay): boolean {
-  if (stay.status !== 'pending') return false;
+function canClientEditStay(stay: Stay, now: Date = new Date()): boolean {
+  if (resolveEffectiveStayStatus(stay, now) !== 'pending') return false;
   const checkIn = parseStayDateTime(stay.checkInDate);
   if (!checkIn) return false;
-  return checkIn.getTime() > Date.now();
+  return checkIn.getTime() > now.getTime();
 }
 
 export const ClientReservations: React.FC<ClientReservationsProps> = ({
@@ -144,6 +132,7 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [activeSegment, setActiveSegment] = useState<ReservationSegment>('pending');
+  const [nowTimestamp, setNowTimestamp] = useState<number>(() => Date.now());
   const [feedbackToast, setFeedbackToast] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -209,16 +198,27 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
     fetchClientStays();
   }, [fetchClientStays]);
 
+  // Refresh clock every 60s so pending stays crossing their check-in time lazily flip to active in UI
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowTimestamp(Date.now());
+    }, 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   // Segment reservations into Futuras (pending), Em andamento (active), and Concluídas (completed)
+  // Lazily promotes pending stays whose checkInDate <= now to 'active' visually even before Admin syncs Firestore
   const segmentedStays = useMemo(() => {
+    const now = new Date(nowTimestamp);
     const pending: Stay[] = [];
     const active: Stay[] = [];
     const completed: Stay[] = [];
 
     stays.forEach((stay) => {
-      if (stay.status === 'pending') pending.push(stay);
-      else if (stay.status === 'active') active.push(stay);
-      else if (stay.status === 'completed') completed.push(stay);
+      const effectiveStatus = resolveEffectiveStayStatus(stay, now);
+      if (effectiveStatus === 'pending') pending.push(stay);
+      else if (effectiveStatus === 'active') active.push(stay);
+      else if (effectiveStatus === 'completed') completed.push(stay);
     });
 
     pending.sort((a, b) => (a.checkInDate || '').localeCompare(b.checkInDate || ''));
@@ -226,7 +226,7 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
     completed.sort((a, b) => (b.checkInDate || '').localeCompare(a.checkInDate || ''));
 
     return { pending, active, completed };
-  }, [stays]);
+  }, [stays, nowTimestamp]);
 
   const displayedStays = segmentedStays[activeSegment];
 
@@ -570,12 +570,14 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
       ) : (
         <div className="space-y-3">
           {displayedStays.map((stay) => {
+            const nowDate = new Date(nowTimestamp);
+            const effectiveStatus = resolveEffectiveStayStatus(stay, nowDate);
             const petNames = resolveStayPetNames(stay);
             const dogCount = getStayDogCount(stay);
-            const editable = canClientEditStay(stay);
+            const editable = canClientEditStay(stay, nowDate);
             const displayPrice =
               stay.finalTotal ?? stay.totalPrice ?? stay.estimatedTotal ?? 0;
-            const statusInfo = getClientStatusMeta(stay.status);
+            const statusInfo = getClientStatusMeta(effectiveStatus);
 
             return (
               <article
@@ -648,7 +650,7 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
                   </div>
                 )}
 
-                {stay.status === 'pending' && !editable && (
+                {effectiveStatus === 'pending' && !editable && (
                   <p className="text-[11px] text-[#64748B]">
                     A data de entrada já passou. Fale com a equipe Mika &amp; Xan para ajustes.
                   </p>

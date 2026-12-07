@@ -52,6 +52,10 @@ import { downloadGeneratedIcons } from '@/lib/pwaIconGenerator';
 import { sendNtfyAlert } from '@/lib/ntfy';
 import { cascadeDeletePet, deleteStayById } from '@/utils/petDeletion';
 import { formatBRL } from '@/lib/pricingCalculator';
+import {
+  useAutoActivateStays,
+  DEFAULT_SWEEP_INTERVAL_MS,
+} from '@/hooks/useAutoActivateStays';
 
 // Exclusive Administrator Account (Xan)
 export const ALLOWED_ADMIN_EMAIL = 'xampsbeatz@gmail.com';
@@ -330,6 +334,20 @@ export const AdminDashboard: React.FC = () => {
       unsubPets();
     };
   }, [currentUser, isLocalAdminBypass]);
+
+  // Client-side Spark-plan sweeper: auto-activates pending stays once checkInDate <= now
+  useAutoActivateStays({
+    enabled: Boolean(currentUser || isLocalAdminBypass),
+    intervalMs: DEFAULT_SWEEP_INTERVAL_MS,
+    onActivated: (activatedIds) => {
+      const activatedSet = new Set(activatedIds);
+      setStays((prev) =>
+        prev.map((stay) =>
+          activatedSet.has(stay.id) ? { ...stay, status: 'active' } : stay
+        )
+      );
+    },
+  });
 
   // Auth Submit Handler with 3-strike rate limit & generic security messages
   const handleLogin = async (e: React.FormEvent) => {

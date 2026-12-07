@@ -19,6 +19,7 @@ import {
   addDoc as fbAddDoc,
   updateDoc as fbUpdateDoc,
   deleteDoc as fbDeleteDoc,
+  writeBatch as fbWriteBatch,
   onSnapshot as fbOnSnapshot,
   serverTimestamp as fbServerTimestamp,
 } from 'firebase/firestore';
@@ -293,6 +294,48 @@ export async function deleteDoc(docRef: any): Promise<void> {
     return;
   }
   return fbDeleteDoc(docRef);
+}
+
+export function writeBatch(firestoreInstance: any): {
+  set: (docRef: any, data: any) => void;
+  update: (docRef: any, data: any) => void;
+  delete: (docRef: any) => void;
+  commit: () => Promise<void>;
+} {
+  if (isMockMode) {
+    const ops: Array<() => void> = [];
+    const batchApi = {
+      set: (docRef: any, data: any) => {
+        const cleanedData = deepCleanUndefined(data);
+        ops.push(() => {
+          const docId = docRef.id || `${docRef.collectionName}_${Date.now()}`;
+          mockStore.upsertDocument(docRef.collectionName, docId, cleanedData);
+        });
+      },
+      update: (docRef: any, data: any) => {
+        const cleanedData = deepCleanUndefined(data);
+        ops.push(() => {
+          mockStore.upsertDocument(docRef.collectionName, docRef.id, cleanedData);
+        });
+      },
+      delete: (docRef: any) => {
+        ops.push(() => {
+          mockStore.deleteDocument(docRef.collectionName, docRef.id);
+        });
+      },
+      commit: async () => {
+        ops.forEach((op) => op());
+      },
+    };
+    return batchApi;
+  }
+  const realBatch = fbWriteBatch(firestoreInstance);
+  return {
+    set: (docRef: any, data: any) => realBatch.set(docRef, deepCleanUndefined(data)),
+    update: (docRef: any, data: any) => realBatch.update(docRef, deepCleanUndefined(data)),
+    delete: (docRef: any) => realBatch.delete(docRef),
+    commit: () => realBatch.commit(),
+  };
 }
 
 export function onSnapshot(
