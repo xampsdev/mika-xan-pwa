@@ -198,7 +198,7 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
     fetchClientStays();
   }, [fetchClientStays]);
 
-  // Refresh clock every 60s so pending stays crossing their check-in time lazily flip to active in UI
+  // Refresh clock every 60s so stays crossing check-in/check-out lazily flip status in UI
   useEffect(() => {
     const timer = window.setInterval(() => {
       setNowTimestamp(Date.now());
@@ -207,7 +207,7 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
   }, []);
 
   // Segment reservations into Futuras (pending), Em andamento (active), and Concluídas (completed)
-  // Lazily promotes pending stays whose checkInDate <= now to 'active' visually even before Admin syncs Firestore
+  // Lazily promotes stays past checkInDate -> 'active' and past checkOutDate -> 'completed' even before Admin syncs Firestore
   const segmentedStays = useMemo(() => {
     const now = new Date(nowTimestamp);
     const pending: Stay[] = [];

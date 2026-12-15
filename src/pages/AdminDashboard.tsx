@@ -335,16 +335,19 @@ export const AdminDashboard: React.FC = () => {
     };
   }, [currentUser, isLocalAdminBypass]);
 
-  // Client-side Spark-plan sweeper: auto-activates pending stays once checkInDate <= now
+  // Client-side Spark-plan sweeper: auto-activates at check-in and auto-completes at check-out
   useAutoActivateStays({
     enabled: Boolean(currentUser || isLocalAdminBypass),
     intervalMs: DEFAULT_SWEEP_INTERVAL_MS,
-    onActivated: (activatedIds) => {
-      const activatedSet = new Set(activatedIds);
+    onTransitioned: (transitions) => {
+      const nextStatusById = new Map(
+        transitions.map((t) => [t.stayId, t.nextStatus])
+      );
       setStays((prev) =>
-        prev.map((stay) =>
-          activatedSet.has(stay.id) ? { ...stay, status: 'active' } : stay
-        )
+        prev.map((stay) => {
+          const nextStatus = nextStatusById.get(stay.id);
+          return nextStatus ? { ...stay, status: nextStatus } : stay;
+        })
       );
     },
   });
