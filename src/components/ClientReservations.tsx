@@ -42,6 +42,10 @@ import {
   parseStayDateTime,
   resolveEffectiveStayStatus,
 } from '@/hooks/useAutoActivateStays';
+import {
+  validateBookingAvailability,
+  BLOCKED_DATES_ERROR,
+} from '@/lib/bookingAvailability';
 
 type ReservationSegment = 'pending' | 'active' | 'completed';
 
@@ -281,6 +285,10 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
     return validateOperationalHours(editCheckInTime, editCheckOutTime);
   }, [editCheckInTime, editCheckOutTime]);
 
+  const editAvailability = useMemo(() => {
+    return validateBookingAvailability(editCheckInDate, editCheckOutDate);
+  }, [editCheckInDate, editCheckOutDate]);
+
   const recalculatedPricing = useMemo(() => {
     if (!editingStay) return null;
     return calculateStayPricing(
@@ -317,6 +325,11 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
 
     const nextCheckIn = new Date(`${editCheckInDate}T${editCheckInTime}:00`);
     const nextCheckOut = new Date(`${editCheckOutDate}T${editCheckOutTime}:00`);
+
+    if (!editAvailability.isAvailable) {
+      setEditValidationError(editAvailability.error || BLOCKED_DATES_ERROR);
+      return;
+    }
 
     if (!editOperationalHours.isValid) {
       setEditValidationError(editOperationalHours.error || OPERATIONAL_HOURS_ERROR);
@@ -726,7 +739,12 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
                       setEditCheckInDate(e.target.value);
                       setEditValidationError(null);
                     }}
-                    className="w-full min-h-[48px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] focus:outline-none"
+                    aria-invalid={editAvailability.checkInBlocked}
+                    className={`w-full min-h-[48px] bg-white border focus:ring-2 rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] focus:outline-none ${
+                      editAvailability.checkInBlocked
+                        ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                        : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                    }`}
                   />
                 </div>
                 <div>
@@ -776,9 +794,9 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
                       setEditCheckOutDate(e.target.value);
                       setEditValidationError(null);
                     }}
-                    aria-invalid={Boolean(editChronology.error)}
+                    aria-invalid={Boolean(editChronology.error) || editAvailability.checkOutBlocked}
                     className={`w-full min-h-[48px] bg-white border focus:ring-2 rounded-xl px-3.5 py-2.5 text-base text-[#1E293B] focus:outline-none ${
-                      editChronology.error
+                      editChronology.error || editAvailability.checkOutBlocked
                         ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
                         : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
                     }`}
@@ -811,6 +829,16 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
                   />
                 </div>
               </div>
+
+              {editAvailability.error && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-2xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs text-[#7F1D1D] font-bold flex items-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{editAvailability.error}</span>
+                </div>
+              )}
 
               {editOperationalHours.error && (
                 <div
@@ -919,6 +947,7 @@ export const ClientReservations: React.FC<ClientReservationsProps> = ({
                   type="submit"
                   disabled={
                     savingEdit ||
+                    !editAvailability.isAvailable ||
                     !editOperationalHours.isValid ||
                     !editChronology.isValid ||
                     !recalculatedPricing ||

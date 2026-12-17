@@ -48,6 +48,10 @@ import {
   validateOperationalHours,
   OPERATIONAL_HOURS_ERROR,
 } from '@/lib/pricingCalculator';
+import {
+  validateBookingAvailability,
+  BLOCKED_DATES_ERROR,
+} from '@/lib/bookingAvailability';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
 import { ClientReservations } from '@/components/ClientReservations';
 import type { Tutor, Pet, Stay, StayStatus } from '@/types/schema';
@@ -230,6 +234,11 @@ export const ClientCheckIn: React.FC = () => {
   const stayHoursValidation = useMemo(() => {
     return validateOperationalHours(formData.checkInTime, formData.checkOutTime);
   }, [formData.checkInTime, formData.checkOutTime]);
+
+  // Blocked dates availability check (e.g., Jan 23–25, 2027)
+  const stayAvailability = useMemo(() => {
+    return validateBookingAvailability(formData.checkInDate, formData.checkOutDate);
+  }, [formData.checkInDate, formData.checkOutDate]);
 
   // Live 24-Hour Cycle + Half-Day Dynamic Pricing Quote (multiplied by petsList.length)
   const livePricingQuote = useMemo(() => {
@@ -467,6 +476,11 @@ export const ClientCheckIn: React.FC = () => {
       !formData.checkOutTime
     ) {
       alert('Por favor informe as datas e horários completos de Check-in e Check-out.');
+      return;
+    }
+
+    if (!stayAvailability.isAvailable) {
+      alert(stayAvailability.error || BLOCKED_DATES_ERROR);
       return;
     }
 
@@ -1755,7 +1769,12 @@ export const ClientCheckIn: React.FC = () => {
                         required
                         value={formData.checkInDate}
                         onChange={(e) => updateField('checkInDate', e.target.value)}
-                        className="w-full min-h-[52px] bg-white border border-[#c5b9cd] focus:ring-2 focus:ring-[#92a8d1] focus:border-[#92a8d1] rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition"
+                        aria-invalid={stayAvailability.checkInBlocked}
+                        className={`w-full min-h-[52px] bg-white border focus:ring-2 rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition ${
+                          stayAvailability.checkInBlocked
+                            ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
+                            : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
+                        }`}
                       />
                     </div>
 
@@ -1791,9 +1810,9 @@ export const ClientCheckIn: React.FC = () => {
                         min={formData.checkInDate || undefined}
                         value={formData.checkOutDate}
                         onChange={(e) => updateField('checkOutDate', e.target.value)}
-                        aria-invalid={Boolean(stayChronology.error)}
+                        aria-invalid={Boolean(stayChronology.error) || stayAvailability.checkOutBlocked}
                         className={`w-full min-h-[52px] bg-white border focus:ring-2 rounded-xl px-4 py-3 text-base text-[#1E293B] font-mono focus:outline-none transition ${
-                          stayChronology.error
+                          stayChronology.error || stayAvailability.checkOutBlocked
                             ? 'border-[#DC2626] focus:ring-[#f7cac9] focus:border-[#DC2626]'
                             : 'border-[#c5b9cd] focus:ring-[#92a8d1] focus:border-[#92a8d1]'
                         }`}
@@ -1820,6 +1839,16 @@ export const ClientCheckIn: React.FC = () => {
                       />
                     </div>
                   </div>
+
+                  {stayAvailability.error && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-[#f7cac9]/70 border border-[#dec2cb] text-xs font-bold text-[#7F1D1D] flex items-center gap-2"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{stayAvailability.error}</span>
+                    </div>
+                  )}
 
                   {stayHoursValidation.error && (
                     <div
@@ -2057,6 +2086,7 @@ export const ClientCheckIn: React.FC = () => {
                       !formData.checkInTime ||
                       !formData.checkOutDate ||
                       !formData.checkOutTime ||
+                      !stayAvailability.isAvailable ||
                       !stayHoursValidation.isValid ||
                       !stayChronology.isValid ||
                       !livePricingQuote ||
