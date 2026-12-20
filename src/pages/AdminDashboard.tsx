@@ -41,6 +41,7 @@ import {
   ZoomIn,
   Eye,
   CalendarDays,
+  Phone,
 } from 'lucide-react';
 import type { Pet, Tutor, Stay } from '@/types/schema';
 import { PetDetailModal } from '@/components/PetDetailModal';
@@ -56,6 +57,16 @@ import {
   useAutoActivateStays,
   DEFAULT_SWEEP_INTERVAL_MS,
 } from '@/hooks/useAutoActivateStays';
+import {
+  parseDate,
+  resolveEffectiveStayStatus,
+  getStayPetIds,
+  hydrateStayPets,
+  selectPriorityStayForPet,
+  getStayCheckOutDate,
+  getStayCheckInDate,
+  formatStayDateTimeShort,
+} from '@/utils/stayFiltering';
 
 // Exclusive Administrator Account (Xan)
 export const ALLOWED_ADMIN_EMAIL = 'xampsbeatz@gmail.com';
@@ -179,6 +190,8 @@ export const AdminDashboard: React.FC = () => {
   const [activeAdminTab, setActiveAdminTab] = useState<AdminNavTab>('pets');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<FilterType>('all');
+  const [nowTimestamp, setNowTimestamp] = useState<number>(() => Date.now());
+  const [completingStayId, setCompletingStayId] = useState<string | null>(null);
 
   // Selected Pet for Detail Modal
   const [selectedPet, setSelectedPet] = useState<Pet | null>(null);
@@ -335,6 +348,16 @@ export const AdminDashboard: React.FC = () => {
     };
   }, [currentUser, isLocalAdminBypass]);
 
+  // Keep lazy timestamp evaluation fresh every minute while the dashboard is open
+  useEffect(() => {
+    if (!currentUser && !isLocalAdminBypass) return;
+    setNowTimestamp(Date.now());
+    const ticker = window.setInterval(() => {
+      setNowTimestamp(Date.now());
+    }, 60 * 1000);
+    return () => window.clearInterval(ticker);
+  }, [currentUser, isLocalAdminBypass]);
+
   // Client-side Spark-plan sweeper: auto-activates at check-in and auto-completes at check-out
   useAutoActivateStays({
     enabled: Boolean(currentUser || isLocalAdminBypass),
@@ -349,6 +372,7 @@ export const AdminDashboard: React.FC = () => {
           return nextStatus ? { ...stay, status: nextStatus } : stay;
         })
       );
+      setNowTimestamp(Date.now());
     },
   });
 
@@ -550,6 +574,9 @@ export const AdminDashboard: React.FC = () => {
           updatedAt: serverTimestamp(),
         })
       );
+      setStays((prev) =>
+        prev.map((s) => (s.id === stayId ? { ...s, status: 'active' } : s))
+      );
       playNotificationChime();
       setDeleteToast({
         type: 'success',
@@ -558,7 +585,46 @@ export const AdminDashboard: React.FC = () => {
       setTimeout(() => setDeleteToast(null), 4000);
     } catch (err: any) {
       console.error('Failed to approve stay:', err);
-      alert('Erro ao aprovar estadia: ' + (err?.message || 'Erro desconhecido'));
+      setDeleteToast({
+        type: 'error',
+        message: 'Erro ao aprovar estadia: ' + (err?.message || 'Erro desconhecido'),
+      });
+      setTimeout(() => setDeleteToast(null), 5000);
+    }
+  };
+
+  const handleCompleteStay = async (stayId: string) => {
+    if (completingStayId) return;
+    setCompletingStayId(stayId);
+    try {
+      const actualCheckOutDate = new Date().toISOString();
+      await updateDoc(
+        doc(db, 'stays', stayId),
+        deepCleanUndefined({
+          status: 'completed',
+          actualCheckOutDate,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      setStays((prev) =>
+        prev.map((s) =>
+          s.id === stayId ? { ...s, status: 'completed', actualCheckOutDate } : s
+        )
+      );
+      setDeleteToast({
+        type: 'success',
+        message: 'Check-out finalizado! Reserva movida para concluídas.',
+      });
+      setTimeout(() => setDeleteToast(null), 4000);
+    } catch (err: any) {
+      console.error('Failed to complete stay:', err);
+      setDeleteToast({
+        type: 'error',
+        message: 'Erro ao finalizar check-out: ' + (err?.message || 'Erro desconhecido'),
+      });
+      setTimeout(() => setDeleteToast(null), 5000);
+    } finally {
+      setCompletingStayId(null);
     }
   };
 
@@ -568,39 +634,17 @@ export const AdminDashboard: React.FC = () => {
       await downloadGeneratedIcons();
     } catch (err) {
       console.error('Failed to download icons:', err);
-      alert('Falha ao gerar e baixar ícones.');
+      setDeleteToast({
+        type: 'error',
+        message: 'Falha ao gerar e baixar ícones.',
+      });
+      setTimeout(() => setDeleteToast(null), 4000);
     } finally {
       setDownloadingIcons(false);
     }
   };
 
-  // PetId -> Current Active or Pending Stay (handles single & multi-dog stays)
-  const petLatestStayMap = useMemo(() => {
-    const map = new Map<string, Stay>();
-    const sorted = [...stays].sort(
-      (a, b) => new Date(b.checkInDate).getTime() - new Date(a.checkInDate).getTime()
-    );
-
-    sorted.forEach((stay) => {
-      const associatedPetIds = Array.from(
-        new Set(
-          [stay.petId, ...(Array.isArray(stay.petIds) ? stay.petIds : [])].filter(Boolean)
-        )
-      );
-
-      associatedPetIds.forEach((pId) => {
-        if (!map.has(pId)) {
-          map.set(pId, stay);
-        } else {
-          const existing = map.get(pId)!;
-          if (existing.status === 'completed' && (stay.status === 'active' || stay.status === 'pending')) {
-            map.set(pId, stay);
-          }
-        }
-      });
-    });
-    return map;
-  }, [stays]);
+  const nowDate = useMemo(() => new Date(nowTimestamp), [nowTimestamp]);
 
   const petsByIdMap = useMemo(() => {
     const map = new Map<string, Pet>();
@@ -608,7 +652,76 @@ export const AdminDashboard: React.FC = () => {
     return map;
   }, [pets]);
 
-  // Filtered & Searched Pets
+  // Lazy-evaluated stays reflecting real-time check-in/check-out windows before Firestore writes finish
+  const effectiveStays = useMemo(
+    () =>
+      stays.map((stay) => {
+        const effectiveStatus = resolveEffectiveStayStatus(stay, nowDate);
+        return effectiveStatus === stay.status ? stay : { ...stay, status: effectiveStatus };
+      }),
+    [stays, nowDate]
+  );
+
+  // PetId -> Highest-priority Stay (active > pending > completed; handles single & multi-dog stays)
+  const petLatestStayMap = useMemo(() => {
+    const map = new Map<string, Stay>();
+    effectiveStays.forEach((stay) => {
+      const associatedPetIds = getStayPetIds(stay);
+      associatedPetIds.forEach((pId) => {
+        const chosen = selectPriorityStayForPet(map.get(pId), stay, nowDate);
+        map.set(pId, chosen);
+      });
+    });
+    return map;
+  }, [effectiveStays, nowDate]);
+
+  // Currently boarded stays (effective status === 'active'), sorted by earliest check-out
+  const activeStays = useMemo(() => {
+    return effectiveStays
+      .filter((stay) => stay.status === 'active')
+      .sort((a, b) => {
+        const outA = getStayCheckOutDate(a)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        const outB = getStayCheckOutDate(b)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        if (outA !== outB) return outA - outB;
+        const inA = getStayCheckInDate(a)?.getTime() ?? 0;
+        const inB = getStayCheckInDate(b)?.getTime() ?? 0;
+        return inA - inB;
+      });
+  }, [effectiveStays]);
+
+  // Filtered active stays (never drops stays with multi-dog petIds or still-loading pet docs)
+  const filteredActiveStays = useMemo(() => {
+    const trimmed = searchQuery.trim().toLowerCase();
+    if (!trimmed) return activeStays;
+    const digitsQuery = trimmed.replace(/\D/g, '');
+
+    return activeStays.filter((stay) => {
+      const hydrated = hydrateStayPets(stay, petsByIdMap);
+      const tutor =
+        tutors.get(stay.tutorId) ||
+        (hydrated.resolvedPets[0] ? tutors.get(hydrated.resolvedPets[0].tutorId) : undefined);
+
+      const matchesPetName = hydrated.petNames.some((n) => n.toLowerCase().includes(trimmed));
+      const matchesPetNotes = hydrated.resolvedPets.some((p) =>
+        p.generalNotes?.toLowerCase().includes(trimmed)
+      );
+      const matchesTutorName = tutor?.fullName?.toLowerCase().includes(trimmed);
+      const matchesPhone =
+        digitsQuery.length > 0 &&
+        Boolean(tutor?.phoneDDD?.replace(/\D/g, '').includes(digitsQuery));
+      const matchesStayNotes = stay.specialStayNotes?.toLowerCase().includes(trimmed);
+
+      return (
+        matchesPetName ||
+        matchesPetNotes ||
+        matchesTutorName ||
+        matchesPhone ||
+        matchesStayNotes
+      );
+    });
+  }, [activeStays, petsByIdMap, tutors, searchQuery]);
+
+  // Filtered & Searched Pets (used for "Todos" and "Pendentes" views)
   const filteredPets = useMemo(() => {
     return pets.filter((pet) => {
       const tutor = tutors.get(pet.tutorId);
@@ -619,9 +732,11 @@ export const AdminDashboard: React.FC = () => {
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
+        const digitsQ = q.replace(/\D/g, '');
         const matchesPetName = pet.nameAndBreed?.toLowerCase().includes(q);
         const matchesTutorName = tutor?.fullName?.toLowerCase().includes(q);
-        const matchesPhone = tutor?.phoneDDD?.replace(/\D/g, '').includes(q.replace(/\D/g, ''));
+        const matchesPhone =
+          digitsQ.length > 0 && Boolean(tutor?.phoneDDD?.replace(/\D/g, '').includes(digitsQ));
         const matchesNotes = pet.generalNotes?.toLowerCase().includes(q);
         return matchesPetName || matchesTutorName || matchesPhone || matchesNotes;
       }
@@ -630,13 +745,10 @@ export const AdminDashboard: React.FC = () => {
     });
   }, [pets, tutors, petLatestStayMap, statusFilter, searchQuery]);
 
-  const activeCount = useMemo(
-    () => stays.filter((s) => s.status === 'active').length,
-    [stays]
-  );
+  const activeCount = activeStays.length;
   const pendingCount = useMemo(
-    () => stays.filter((s) => s.status === 'pending').length,
-    [stays]
+    () => effectiveStays.filter((s) => s.status === 'pending').length,
+    [effectiveStays]
   );
 
   const isAuthenticated = Boolean(currentUser || isLocalAdminBypass);
@@ -1210,7 +1322,7 @@ export const AdminDashboard: React.FC = () => {
 
       {activeAdminTab === 'calendar' ? (
         <AdminCalendar
-          stays={stays}
+          stays={effectiveStays}
           tutors={tutors}
           pets={pets}
           isAdmin={isAuthenticated}
@@ -1317,12 +1429,268 @@ export const AdminDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Pets Grid */}
+      {/* Active Stays or Pets Grid */}
       {loadingData ? (
         <div className="p-12 text-center text-xs text-[#64748B] flex flex-col items-center justify-center gap-2">
           <Loader2 className="w-5 h-5 animate-spin text-[#92a8d1]" />
           <span>Carregando dados dos pets em tempo real...</span>
         </div>
+      ) : statusFilter === 'active' ? (
+        filteredActiveStays.length === 0 ? (
+          <div className="p-10 text-center rounded-3xl bg-white border border-[#dec2cb]/60 text-xs text-[#64748B] space-y-1.5 shadow-sm">
+            <Dog className="w-8 h-8 mx-auto text-[#64748B]" />
+            <p className="font-bold text-[#1E293B]">Nenhum pet hospedado no momento.</p>
+            <p className="text-[#64748B]">
+              {searchQuery
+                ? 'Tente ajustar os termos da busca.'
+                : 'Reservas com check-in já iniciado e saída futura aparecem aqui automaticamente.'}
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            {filteredActiveStays.map((stay) => {
+              const { resolvedPets, petNames, dogCount, hasMissingPetRecords } = hydrateStayPets(
+                stay,
+                petsByIdMap
+              );
+              const primaryPet = resolvedPets[0] || null;
+              const tutor =
+                tutors.get(stay.tutorId) ||
+                (primaryPet ? tutors.get(primaryPet.tutorId) : undefined);
+
+              const petsWithPhotos = resolvedPets.filter((p) => Boolean(p.photoUrl));
+              const aggregatedAlerts: string[] = [];
+              resolvedPets.forEach((p) => {
+                const prefix = resolvedPets.length > 1 ? `${p.nameAndBreed.split(' ')[0]}: ` : '';
+                if (p.allergiesAndProtocol?.trim()) {
+                  aggregatedAlerts.push(`${prefix}Alergia: ${p.allergiesAndProtocol.trim()}`);
+                }
+                if (p.continuousTreatmentDetails?.trim()) {
+                  aggregatedAlerts.push(`${prefix}Remédio: ${p.continuousTreatmentDetails.trim()}`);
+                }
+                if (p.destroysOrIngestsObjects) {
+                  aggregatedAlerts.push(`${prefix}Destrói / ingere objetos`);
+                }
+                if (!p.vaccinationUpToDate) {
+                  aggregatedAlerts.push(`${prefix}Vacinas desatualizadas`);
+                }
+              });
+
+              const displayTotal = stay.finalTotal ?? stay.totalPrice ?? stay.estimatedTotal;
+
+              return (
+                <div
+                  key={stay.id}
+                  className="bg-white border border-[#a3cbb1] hover:border-[#92a8d1] rounded-3xl p-4 sm:p-5 shadow-sm flex flex-col justify-between transition group"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start gap-3">
+                      {petsWithPhotos.length > 1 ? (
+                        <div className="grid grid-cols-2 gap-1 w-16 h-16 shrink-0">
+                          {petsWithPhotos.slice(0, 4).map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLightboxData({
+                                  isOpen: true,
+                                  imageUrl: p.photoUrl,
+                                  title: p.nameAndBreed,
+                                  subtitle: `Tutor: ${tutor?.fullName || 'Não informado'} • ${p.ageAndWeight}`,
+                                });
+                              }}
+                              className="relative group/thumb w-full h-full rounded-lg overflow-hidden border border-[#dec2cb] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#92a8d1]"
+                              title={`Ampliar foto de ${p.nameAndBreed}`}
+                            >
+                              <img
+                                src={p.photoUrl}
+                                alt={p.nameAndBreed}
+                                className="w-full h-full object-cover group-hover/thumb:scale-105 transition duration-200"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      ) : petsWithPhotos.length === 1 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const photoPet = petsWithPhotos[0];
+                            setLightboxData({
+                              isOpen: true,
+                              imageUrl: photoPet.photoUrl,
+                              title: photoPet.nameAndBreed,
+                              subtitle: `Tutor: ${tutor?.fullName || 'Não informado'} • ${photoPet.ageAndWeight}`,
+                            });
+                          }}
+                          className="relative group/photo w-14 h-14 rounded-2xl overflow-hidden border border-[#dec2cb] shrink-0 shadow-sm cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#92a8d1]"
+                          title="Clique para ampliar a foto do pet"
+                        >
+                          <img
+                            src={petsWithPhotos[0].photoUrl}
+                            alt={petsWithPhotos[0].nameAndBreed}
+                            className="w-full h-full object-cover group-hover/photo:scale-105 transition duration-200"
+                          />
+                          <div className="absolute inset-0 bg-black/35 opacity-0 group-hover/photo:opacity-100 transition flex items-center justify-center">
+                            <ZoomIn className="w-4 h-4 text-white" />
+                          </div>
+                        </button>
+                      ) : (
+                        <div className="w-14 h-14 rounded-2xl bg-[#d2e3d8]/50 border border-[#a3cbb1] text-[#133E26] flex flex-col items-center justify-center shrink-0">
+                          <Dog className="w-6 h-6" />
+                          <span className="text-[9px] mt-0.5 font-bold">
+                            {hasMissingPetRecords ? 'Carregando' : 'Sem foto'}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <h3 className="text-sm font-black text-[#1E293B] leading-snug line-clamp-2 tracking-tight">
+                            {petNames.join(' & ')}
+                          </h3>
+                          <span className="text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider bg-[#d2e3d8] text-[#133E26] border border-[#a3cbb1] shrink-0">
+                            Hospedado
+                          </span>
+                        </div>
+
+                        <div className="flex items-center flex-wrap gap-1.5 mt-1">
+                          <span className="text-[10px] font-bold text-[#2D3E5E] bg-[#f7cac9]/70 border border-[#dec2cb] px-1.5 py-0.5 rounded-md">
+                            {dogCount} {dogCount === 1 ? 'cão' : 'cães'}
+                          </span>
+                          {displayTotal !== undefined && (
+                            <span className="text-[10px] font-black text-[#1E293B] bg-[#92a8d1]/30 border border-[#dec2cb] px-2 py-0.5 rounded-md tabular-nums">
+                              {formatBRL(displayTotal)}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-1.5 space-y-0.5 text-[11px] text-[#64748B]">
+                          <div className="flex items-center gap-1.5">
+                            <Users className="w-3.5 h-3.5 text-[#2D3E5E] shrink-0" />
+                            <span className="truncate font-semibold text-[#1E293B]">
+                              {tutor?.fullName || 'Tutor não identificado'}
+                            </span>
+                          </div>
+                          {tutor?.phoneDDD && (
+                            <div className="flex items-center gap-1.5">
+                              <Phone className="w-3 h-3 text-[#64748B] shrink-0" />
+                              <span className="truncate">{tutor.phoneDDD}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {aggregatedAlerts.length > 0 && (
+                      <div className="p-2.5 rounded-xl bg-[#f7cac9]/60 border border-[#dec2cb] text-[11px] space-y-1">
+                        {aggregatedAlerts.slice(0, 4).map((alertText, idx) => (
+                          <div key={idx} className="text-[#7F1D1D] font-bold truncate flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>{alertText}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="p-3 rounded-2xl bg-[#FAF8F9] border border-[#dec2cb]/60 text-[11px] text-[#64748B] space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">Entrada:</span>
+                        <strong className="text-[#1E293B] tabular-nums">
+                          {formatStayDateTimeShort(stay.checkInDate)}
+                        </strong>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">Saída prevista:</span>
+                        <strong className="text-[#133E26] tabular-nums">
+                          {formatStayDateTimeShort(stay.checkOutDate)}
+                        </strong>
+                      </div>
+                      {stay.specialStayNotes?.trim() && (
+                        <p className="pt-1 border-t border-[#dec2cb]/50 text-[#1E293B] line-clamp-2">
+                          📝 {stay.specialStayNotes}
+                        </p>
+                      )}
+                    </div>
+
+                    {resolvedPets.length > 1 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {resolvedPets.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedPet(p);
+                              setIsDetailModalOpen(true);
+                            }}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#F3EFF2] hover:bg-[#92a8d1]/30 border border-[#dec2cb] text-[11px] font-bold text-[#1E293B] transition cursor-pointer"
+                          >
+                            Ficha: {p.nameAndBreed}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-3.5 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={completingStayId === stay.id}
+                        onClick={() => handleCompleteStay(stay.id)}
+                        className="flex-1 min-h-[44px] px-3 rounded-xl bg-[#d2e3d8] hover:bg-[#bdd7c6] disabled:opacity-60 border border-[#a3cbb1] text-[#133E26] text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-xs cursor-pointer"
+                      >
+                        {completingStayId === stay.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>Finalizar Check-out</span>
+                      </button>
+
+                      {isAuthenticated && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setStayToDelete(stay);
+                          }}
+                          aria-label={`Excluir reserva de ${petNames.join(', ')}`}
+                          title="Excluir apenas esta reserva (mantém a ficha do pet)"
+                          className="min-h-[44px] px-3 rounded-xl bg-white hover:bg-[#FEE2E2] text-[#991B1B] border border-[#FECACA] text-xs font-bold flex items-center justify-center gap-1.5 transition shrink-0 cursor-pointer shadow-xs"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Excluir</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!primaryPet}
+                      onClick={() => {
+                        if (!primaryPet) return;
+                        setSelectedPet(primaryPet);
+                        setIsDetailModalOpen(true);
+                      }}
+                      className="w-full min-h-[44px] py-2.5 px-3 rounded-xl bg-white hover:bg-[#FAF8F9] disabled:opacity-50 border border-[#dec2cb] text-[#1E293B] text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                    >
+                      <span>
+                        {primaryPet
+                          ? resolvedPets.length > 1
+                            ? `Ver Ficha / Editar (${primaryPet.nameAndBreed})`
+                            : 'Ver Ficha / Editar Reserva'
+                          : 'Carregando ficha do pet...'}
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#2D3E5E]" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
       ) : filteredPets.length === 0 ? (
         <div className="p-10 text-center rounded-3xl bg-white border border-[#dec2cb]/60 text-xs text-[#64748B] space-y-1.5 shadow-sm">
           <Dog className="w-8 h-8 mx-auto text-[#64748B]" />
@@ -1467,9 +1835,9 @@ export const AdminDashboard: React.FC = () => {
                             <p className="truncate">
                               🗓️ {isActive ? 'Saída prevista' : 'Check-in'}:{' '}
                               <strong className="text-[#1E293B]">
-                                {new Date(
+                                {parseDate(
                                   isActive ? latestStay.checkOutDate : latestStay.checkInDate
-                                ).toLocaleDateString('pt-BR')}
+                                )?.toLocaleDateString('pt-BR') || '—'}
                               </strong>
                             </p>
                             {(latestStay.finalTotal !== undefined || latestStay.estimatedTotal !== undefined) && (

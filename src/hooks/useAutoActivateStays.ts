@@ -17,6 +17,12 @@ import {
   deepCleanUndefined,
 } from '@/lib/firebase';
 import type { Stay, StayStatus } from '@/types/schema';
+import {
+  parseDate,
+  isStayDueForCompletion,
+  isStayDueForActivation,
+  resolveEffectiveStayStatus,
+} from '@/utils/stayFiltering';
 
 export const DEFAULT_SWEEP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const FIRESTORE_BATCH_LIMIT = 450;
@@ -28,100 +34,19 @@ export interface StayStatusTransition {
   nextStatus: StayStatus;
 }
 
-/**
- * Parses a stay check-in/check-out date string into a local Date instance.
- * Date-only values ("YYYY-MM-DD") are anchored to 00:00:00 local time to prevent UTC drift.
- */
-export function parseStayDateTime(isoStr: string | undefined | null): Date | null {
-  if (!isoStr || typeof isoStr !== 'string') return null;
-  const trimmed = isoStr.trim();
-  if (!trimmed) return null;
-
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const [y, m, d] = trimmed.split('-').map(Number);
-    return new Date(y, m - 1, d, 0, 0, 0, 0);
-  }
-
-  const localMatch = trimmed.match(
-    /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?$/
-  );
-  if (localMatch) {
-    const [, y, m, d, hh, mm, ss] = localMatch;
-    return new Date(
-      Number(y),
-      Number(m) - 1,
-      Number(d),
-      Number(hh),
-      Number(mm),
-      Number(ss || 0),
-      0
-    );
-  }
-
-  const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
+// Re-export normalized date & effective status helpers for backward compatibility
+export {
+  parseDate,
+  parseDate as parseStayDateTime,
+  isStayDueForCompletion,
+  isStayDueForActivation,
+  resolveEffectiveStayStatus,
+};
 
 /**
- * Returns true if a 'pending' or 'active' stay has reached or passed its scheduled check-out time.
- */
-export function isStayDueForCompletion(
-  stay: Pick<Stay, 'status' | 'checkOutDate'>,
-  now: Date = new Date()
-): boolean {
-  if (stay.status !== 'pending' && stay.status !== 'active') return false;
-  const checkOut = parseStayDateTime(stay.checkOutDate);
-  if (!checkOut) return false;
-  return now.getTime() >= checkOut.getTime();
-}
-
-/**
- * Returns true if a stay is currently 'pending', has reached or passed check-in,
- * and has not yet reached check-out.
- */
-export function isStayDueForActivation(
-  stay: Pick<Stay, 'status' | 'checkInDate'> & { checkOutDate?: string },
-  now: Date = new Date()
-): boolean {
-  if (stay.status !== 'pending') return false;
-  if (stay.checkOutDate && isStayDueForCompletion({ status: stay.status, checkOutDate: stay.checkOutDate }, now)) {
-    return false;
-  }
-  const checkIn = parseStayDateTime(stay.checkInDate);
-  if (!checkIn) return false;
-  return now.getTime() >= checkIn.getTime();
-}
-
-/**
- * Evaluates the effective status of a stay based on current timestamp without requiring a Firestore write:
- * - If status is 'pending' or 'active' and now >= checkOutDate -> 'completed'
- * - Else if status is 'pending' and now >= checkInDate -> 'active'
- * - Otherwise -> stay.status
- */
-export function resolveEffectiveStayStatus(
-  stay: Pick<Stay, 'status' | 'checkInDate'> & { checkOutDate?: string },
-  now: Date = new Date()
-): StayStatus {
-  if (stay.status === 'completed') return 'completed';
-
-  if (
-    stay.checkOutDate &&
-    isStayDueForCompletion({ status: stay.status, checkOutDate: stay.checkOutDate }, now)
-  ) {
-    return 'completed';
-  }
-
-  if (isStayDueForActivation(stay, now)) {
-    return 'active';
-  }
-
-  return stay.status;
-}
-
-/**
- * Queries Firestore `stays` where `status` is `'pending'` or `'active'`, compares `now` against
- * `checkInDate` and `checkOutDate`, and persists ONLY changed statuses via `updateDoc` (single)
- * or `writeBatch` (multiple). Leaves checkOutDate, totalPrice, and adminStayNotes untouched.
+ * Queries Firestore `stays` where `status` is `'pending'` or `'active'`, compares normalized
+ * `now` against `checkInDate`/`checkIn` and `checkOutDate`/`checkOut`, and persists ONLY changed
+ * statuses via `updateDoc` (single) or `writeBatch` (multiple).
  */
 export async function sweepAndAutoTransitionStays(
   now: Date = new Date()
@@ -134,15 +59,17 @@ export async function sweepAndAutoTransitionStays(
 
   const transitions: StayStatusTransition[] = [];
   snapshot.forEach((docSnap: any) => {
-    const data = docSnap.data() as Partial<Stay>;
+    const data = docSnap.data() as Partial<Stay> & { checkIn?: unknown; checkOut?: unknown };
     const previousStatus = data?.status as StayStatus | undefined;
     if (previousStatus !== 'pending' && previousStatus !== 'active') return;
 
     const nextStatus = resolveEffectiveStayStatus(
       {
         status: previousStatus,
-        checkInDate: data?.checkInDate || '',
-        checkOutDate: data?.checkOutDate || '',
+        checkInDate: data?.checkInDate,
+        checkOutDate: data?.checkOutDate,
+        checkIn: data?.checkIn,
+        checkOut: data?.checkOut,
       },
       now
     );

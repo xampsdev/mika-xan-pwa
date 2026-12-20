@@ -54,6 +54,7 @@ import {
   OPERATIONAL_MAX_TIME,
 } from '@/lib/pricingCalculator';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
+import { resolveEffectiveStayStatus } from '@/utils/stayFiltering';
 import type { Pet, Tutor, Stay, StayStatus } from '@/types/schema';
 
 interface PetDetailModalProps {
@@ -645,9 +646,12 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
     !pet.vaccinationUpToDate ||
     pet.destroysOrIngestsObjects;
 
-  // Has at least one approved stay (active or completed)
-  const hasApprovedStay = stays.some((s) => s.status === 'active' || s.status === 'completed');
-  const pendingStay = stays.find((s) => s.status === 'pending');
+  // Has at least one approved stay (effectively active or completed)
+  const hasApprovedStay = stays.some((s) => {
+    const eff = resolveEffectiveStayStatus(s);
+    return eff === 'active' || eff === 'completed';
+  });
+  const pendingStay = stays.find((s) => resolveEffectiveStayStatus(s) === 'pending');
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in">
@@ -1564,9 +1568,10 @@ export const PetDetailModal: React.FC<PetDetailModalProps> = ({
               ) : (
                 <div className="space-y-3">
                   {stays.map((stay) => {
-                    const isActive = stay.status === 'active';
-                    const isPending = stay.status === 'pending';
-                    const isCompleted = stay.status === 'completed';
+                    const effectiveStatus = resolveEffectiveStayStatus(stay);
+                    const isActive = effectiveStatus === 'active';
+                    const isPending = effectiveStatus === 'pending';
+                    const isCompleted = effectiveStatus === 'completed';
 
                     return (
                       <div
